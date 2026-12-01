@@ -2,7 +2,9 @@
 
 **Gemelo Digital Inteligente** del 3er piso de la Escuela Profesional de Informática de la **Universidad Nacional de Trujillo (UNT)**, desarrollado en **C++17 + OpenGL 3.3 Core + GLSL** para el curso de **Computación Gráfica (2026)**.
 
-El sistema integra reconstrucción arquitectónica 3D texturizada, avatares humanos escaneados con deformación articular en GPU (`3DModel.obj` y `avatar2.obj`), navegación **A\*** con salida única oficial por la **Mampara de Vidrio**, simulación de cuatro escenarios de emergencia (*Normal*, *Incendio en Laboratorio A*, *Sismo* y *Congestión*) con exportación automatizada de métricas en CSV, e interacción multimodal por voz (**STT / NLU / TTS + visemas**) con respaldo completo en modo *offline*.
+Incluye escenario 3D texturizado, rutas A*, desbloqueo por rutas alternativas internas, simulación de emergencias, inspección matemática, voz en español y un rig experimental para los dos avatares OBJ. La mampara y la escalera siguen siendo la única salida oficial modelada.
+
+**Para probar los cambios:** [Guía de verificación y sustentación](docs/VERIFICACION_Y_SUSTENTACION.md).
 
 ---
 
@@ -22,7 +24,7 @@ El sistema integra reconstrucción arquitectónica 3D texturizada, avatares huma
   - `Incendio`: foco en **Laboratorio A** con penalización de humo en A\*, desaceleración por baja visibilidad y desvío seguro hacia la mampara.
   - `Sismo`: colapso en **Pasillo Centro** que aísla a los ocupantes del ala oeste.
   - `Congestion`: alta densidad de **12 agentes** convergiendo simultáneamente en el cuello de botella de la Mampara de Vidrio, registrando colisiones (`collisions`) y tiempos de espera (`wait_time_s`).
-- **Interacción por voz y panel ImGui:** Microservicio local HTTP en Python (`127.0.0.1:8765`) para transcripción de voz, clasificación de intenciones, síntesis TTS y sincronización labial, además de controles completos desde Dear ImGui (incluyendo selector de personaje activo).
+- **Interacción por voz y panel ImGui:** Microservicio local HTTP en Python (`127.0.0.1:8765`) para transcripción de voz, interpretación local, síntesis Windows SAPI y sincronización labial, además de controles completos desde Dear ImGui (incluyendo selector de personaje activo).
 
 ---
 
@@ -41,7 +43,7 @@ El sistema integra reconstrucción arquitectónica 3D texturizada, avatares huma
 
 ### Microservicio de voz (opcional / modo interactivo con micrófono)
 - **Python 3.x** (recomendado 3.10–3.12)
-- Paquetes declarados en [python_service/requirements.txt](python_service/requirements.txt): `SpeechRecognition`, `pyttsx3`, `python-dotenv`, `PyAudio`.
+- Para el micrófono: SpeechRecognition, PyAudio y python-dotenv. Para TTS se requiere Windows PowerShell y una voz española SAPI instalada.
 
 > **Nota (Windows con MSYS2 MinGW64):** Para instalar las herramientas base y GLEW una sola vez:
 > ```bash
@@ -74,13 +76,12 @@ python python_service/server.py
 ```
 El servidor quedará escuchando en `http://127.0.0.1:8765`. Si el servicio no está iniciado, el motor gráfico continúa funcionando normalmente con los botones y comandos *offline* de ImGui.
 
-#### Privacidad de STT (`recognize_google`) y clasificador NLU determinista (sin LLM)
-- **Reconocimiento de voz (STT):** `python_service/server.py` utiliza `SpeechRecognition` con `recognize_google()` (servicio remoto **Google Web Speech API**) **únicamente** cuando el usuario otorga consentimiento explícito presionando el botón **«Hablar por Micrófono»** en ImGui. No existe grabación continua en segundo plano ni retención local de archivos de audio; solo se registran la transcripción textual y las latencias medidas con `time.perf_counter()` en `stt_tts_metrics.csv`. Si no hay micrófono o librería de audio disponible, el servicio responde en modo fallback explícito marcado con `"simulated": true` y el prefijo `[SIMULADO]`.
-- **Clasificador de intenciones (NLU sin LLM):** la comprensión de comandos es **100% determinista y local, basada en reglas con expresiones regulares de límites de palabra (`\b`)**, con soporte para comandos compuestos (múltiples acciones por frase) y extracción de ubicación (`Mampara_Vidrio_Salida` / acceso principal, `Laboratorio_A`, `Pasillo_Centro`, etc.). **No utiliza ningún modelo LLM externo ni requiere claves de API (`LLM_API_KEY`).**
-- **Verificación del clasificador NLU:**
-  ```powershell
-  python python_service/eval_stt_matrix.py
-  ```
+#### Voz, privacidad y modo local
+
+- Pulsar **Hablar (audio enviado a Google STT)** activa la captura de un turno y puede enviar audio a Google. La entrada escrita evita el micrófono y STT. Si no se reconoce voz, no se ejecuta una orden de ejemplo.
+- La síntesis se realiza en Windows SAPI, en español. El motor reproduce el WAV sin bloquear el render y anima los labios a partir de las marcas del sintetizador. El botón de repetir vuelve a sintetizar el texto.
+- Por defecto se usan reglas. Con un Ollama local y un modelo ya instalado, configura OLLAMA_MODEL en python_service/.env para probar interpretación contextual. La interfaz indica cuándo se usaron reglas, el modelo o el respaldo.
+- El audio no se guarda. Los registros de voz están desactivados por defecto. Si se habilitan con VOICE_LOG_METRICS=1, para limpiar datos históricos borra stt_tts_metrics.csv con el servidor detenido.
 
 ### 4. Reproducir los experimentos y exportar los 4 CSV
 Para ejecutar secuencialmente los 4 escenarios en modo *headless* (`dt = 1/60 s`, tope 120 s) y regenerar los archivos en `metrics/`:
@@ -88,7 +89,7 @@ Para ejecutar secuencialmente los 4 escenarios en modo *headless* (`dt = 1/60 s`
 .\build\GemeloDigital.exe --export-all-scenarios
 ```
 
-#### Resultados de referencia generados (`metrics/*.csv`)
+#### Referencia histórica del ZIP original (`metrics/*.csv`)
 
 | Escenario | Archivo | Tiempo (s) | Evacuados | Atrapados | Colisiones | Espera total (s) | Dist. prom. (m) |
 | :--- | :--- | ---: | :---: | :---: | ---: | ---: | ---: |
@@ -165,6 +166,5 @@ GemeloDigital_CG2026/
   - **stb_image:** MIT License / Public Domain
   - **nlohmann/json:** MIT License
   - **SpeechRecognition:** BSD-3-Clause License
-  - **pyttsx3:** Mozilla Public License 2.0 (MPL-2.0)
   - **python-dotenv:** BSD-3-Clause License
   - **PyAudio:** MIT License

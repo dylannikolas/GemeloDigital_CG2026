@@ -2,13 +2,13 @@
 
 ## 1. Pipeline Gráfico Completo (del vértice local a píxel en pantalla)
 1. **Coordenadas de Mundo:**
-   $$p_{\text{mundo}} = M \cdot p_{\text{local}}, \quad M = T \cdot R_z \cdot R_y \cdot R_x \cdot S$$
+   $$p_{\text{mundo}} = M \cdot p_{\text{local}}, \quad M = T \cdot R_x \cdot R_y \cdot R_z \cdot S$$
 2. **Coordenadas de Vista (Cámara):**
    $$p_{\text{vista}} = V \cdot p_{\text{mundo}}$$
 3. **Coordenadas de Recorte (Clip Space):**
    $$p_{\text{clip}} = P \cdot p_{\text{vista}} = (x_c, y_c, z_c, w_c)^T$$
    * **Criterio de Clipping:** Un vértice está dentro del frustum si y solo si:
-     $$-|w_c| \le x_c, y_c, z_c \le |w_c|$$
+     $$w_c > 0,\quad -w_c \le x_c, y_c, z_c \le w_c$$
 4. **División Perspectiva (NDC):**
    $$p_{\text{ndc}} = \left(\frac{x_c}{w_c}, \frac{y_c}{w_c}, \frac{z_c}{w_c}\right) \in [-1, 1]^3$$
 5. **Transformación de Viewport (Ventana $W \times H$):**
