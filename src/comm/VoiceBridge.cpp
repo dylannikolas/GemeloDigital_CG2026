@@ -339,12 +339,14 @@ void VoiceBridge::executeValidatedCommand(
     lastStatus = reply;
 
     std::vector<VisemeCue> cues;
+    bool audioPlayed = false;
     if (requestTTS) {
         json payload = {{"text", reply}};
         std::string ttsResp = httpPostLocal("/speak", payload.dump());
         if (!ttsResp.empty()) {
             try {
                 auto j = json::parse(ttsResp);
+                audioPlayed = j.value("audio_played", false);
                 for (const auto& item : j["visemes"]) {
                     cues.push_back({item["viseme"].get<int>(), item["start"].get<float>(), item["end"].get<float>()});
                 }
@@ -367,6 +369,6 @@ void VoiceBridge::executeValidatedCommand(
         }
     }
     if (!sim.agents.empty()) {
-        sim.agents[leadIdx].avatar.setVisemeTimeline(cues, reply);
+        sim.agents[leadIdx].avatar.setVisemeTimeline(cues, reply, audioPlayed);
     }
 }

@@ -52,11 +52,15 @@ void Avatar::init(const std::string& avatarName, const glm::vec3& startPos, cons
     addJoint("22_Foot_R", rLLeg, {0.0f, -0.20f, 0.05f},{0.11f, 0.08f, 0.22f}, shoes);
 }
 
-void Avatar::setVisemeTimeline(const std::vector<VisemeCue>& cues, const std::string& text) {
+void Avatar::setVisemeTimeline(const std::vector<VisemeCue>& cues, const std::string& text, bool realTTSAudio) {
     visemeTimeline = cues;
     lastSpokenText = text;
     speechTimer = 0.0f;
+    activeVisemeIndex = -1;
     isSpeaking = !cues.empty();
+    hasRealTTSAudio = realTTSAudio && !cues.empty();
+    observedDesyncMs = 0.0f;
+    audioStartWallClock = std::chrono::steady_clock::now();
 }
 
 void Avatar::update(float dt) {
@@ -87,13 +91,16 @@ void Avatar::update(float dt) {
     }
 
     currentViseme = 0;
+    activeVisemeIndex = -1;
     currentVisemeWeight = 0.0f;
     if (isSpeaking) {
         speechTimer += dt;
         bool activeFound = false;
-        for (const auto& cue : visemeTimeline) {
+        for (size_t idx = 0; idx < visemeTimeline.size(); ++idx) {
+            const auto& cue = visemeTimeline[idx];
             if (speechTimer >= cue.startSec && speechTimer <= cue.endSec) {
                 activeFound = true;
+                activeVisemeIndex = (int)idx;
                 if (lipSyncEnabled) {
                     currentViseme = cue.visemeId;
                     float dur = std::max(0.01f, cue.endSec - cue.startSec);
@@ -104,9 +111,31 @@ void Avatar::update(float dt) {
                 break;
             }
         }
+
+        if (hasRealTTSAudio && activeVisemeIndex >= 0) {
+            float elapsedAudioSec = std::chrono::duration<float>(
+                std::chrono::steady_clock::now() - audioStartWallClock
+            ).count();
+            const auto& activeCue = visemeTimeline[activeVisemeIndex];
+            if (elapsedAudioSec < activeCue.startSec) {
+                observedDesyncMs = (activeCue.startSec - elapsedAudioSec) * 1000.0f;
+            } else if (elapsedAudioSec > activeCue.endSec) {
+                observedDesyncMs = (elapsedAudioSec - activeCue.endSec) * 1000.0f;
+            } else {
+                observedDesyncMs = std::abs(elapsedAudioSec - speechTimer) * 1000.0f;
+            }
+        } else {
+            observedDesyncMs = 0.0f;
+        }
+
         if (!activeFound && !visemeTimeline.empty() && speechTimer > visemeTimeline.back().endSec) {
             isSpeaking = false;
+            hasRealTTSAudio = false;
+            activeVisemeIndex = -1;
+            observedDesyncMs = 0.0f;
         }
+    } else {
+        observedDesyncMs = 0.0f;
     }
 
     glm::mat4 rootMat(1.0f);

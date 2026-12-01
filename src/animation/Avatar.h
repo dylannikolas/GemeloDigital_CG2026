@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <chrono>
 #include <string>
 #include <vector>
 #include "../renderer/Shader.h"
@@ -43,15 +44,18 @@ public:
 
     bool lipSyncEnabled = true;
     int currentViseme = 0;
+    int activeVisemeIndex = -1;
     float currentVisemeWeight = 0.0f;
     float speechTimer = 0.0f;
     bool isSpeaking = false;
-    float observedDesyncMs = 18.5f;
+    bool hasRealTTSAudio = false;
+    float observedDesyncMs = 0.0f;
+    std::chrono::steady_clock::time_point audioStartWallClock{};
     std::vector<VisemeCue> visemeTimeline;
     std::string lastSpokenText;
 
     void init(const std::string& avatarName, const glm::vec3& startPos, const glm::vec3& shirtColor);
-    void setVisemeTimeline(const std::vector<VisemeCue>& cues, const std::string& text);
+    void setVisemeTimeline(const std::vector<VisemeCue>& cues, const std::string& text, bool realTTSAudio = false);
     void update(float dt);
     void render(const Shader& shader, unsigned int cubeVAO) const;
     void renderDepth(const Shader& depthShader, unsigned int cubeVAO) const;

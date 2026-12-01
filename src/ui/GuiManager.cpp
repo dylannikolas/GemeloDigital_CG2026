@@ -100,11 +100,19 @@ void GuiManager::renderPanels(
         }
         ImGui::Text("Articulaciones activas: %d (>= 20)", (int)av.skeleton.size());
         ImGui::Checkbox("Sincronizacion Labial (Comparar Con/Sin)", &av.lipSyncEnabled);
-        ImGui::Text("Visema actual: %d | Peso: %.2f | Desfase est.: %.1f ms",
-            av.currentViseme, av.currentVisemeWeight, av.observedDesyncMs);
+        if (av.isSpeaking && av.hasRealTTSAudio) {
+            ImGui::Text("Visema actual: %d (idx %d) | Peso: %.2f | Desfase real: %.2f ms (Audio TTS)",
+                av.currentViseme, av.activeVisemeIndex, av.currentVisemeWeight, av.observedDesyncMs);
+        } else {
+            ImGui::Text("Visema actual: %d | Peso: %.2f | Desfase: N/A (0.0 ms - Modo texto)",
+                av.currentViseme, av.currentVisemeWeight);
+        }
         if (ImGui::Button("Repetir Ultima Respuesta") && !av.lastSpokenText.empty()) {
             av.speechTimer = 0.0f;
+            av.activeVisemeIndex = -1;
             av.isSpeaking = true;
+            av.hasRealTTSAudio = false;
+            av.observedDesyncMs = 0.0f;
         }
     }
     ImGui::End();
