@@ -48,9 +48,11 @@ void Scene::init() {
 
     unitCubeVertices.clear();
     unitCubeNormals.clear();
+    unitCubeUVs.clear();
     for (int i = 0; i < 36; ++i) {
         unitCubeVertices.emplace_back(verts[i*8+0], verts[i*8+1], verts[i*8+2]);
         unitCubeNormals.emplace_back(verts[i*8+3], verts[i*8+4], verts[i*8+5]);
+        unitCubeUVs.emplace_back(verts[i*8+6], verts[i*8+7]);
     }
 
     glGenVertexArrays(1, &cubeVAO);
@@ -1032,6 +1034,17 @@ void Scene::buildRealEnvironment() {
     add("Obstaculo_Pasillo_Centro", "Pasillo_Piso3", {0.0f, Y3 + 0.9f, 0.0f}, {1.2f, 1.8f, 2.8f}, {0.85f, 0.22f, 0.12f}, true, true);
     objects.back().active = false;
 
+    add("Obstaculo_Puerta_Este_LabA", "Laboratorio_A_314", {5.0f, Y3 + 0.85f, 1.6f},
+        {0.90f, 1.70f, 0.30f}, {0.85f, 0.22f, 0.12f}, true, true);
+    objects.back().active = false;
+    add("Obstaculo_Puerta_Oeste_LabA", "Laboratorio_A_314", {-2.0f, Y3 + 0.85f, 1.6f},
+        {0.90f, 1.70f, 0.30f}, {0.85f, 0.22f, 0.12f}, true, true);
+    objects.back().active = false;
+
+    add("Obstaculo_Foco_Seleccionado", "Dinamico", {0.0f, Y3 + 0.75f, 0.0f},
+        {1.10f, 1.50f, 1.10f}, {1.0f, 0.32f, 0.07f}, true, true);
+    objects.back().active = false;
+
     // Foco de incendio dinamico dentro/junto a la puerta de Laboratorio_A (deja libre X=5.0 para evacuar hacia la Mampara)
     add("Obstaculo_Incendio_LabA", "Laboratorio_A_314", {3.35f, Y3 + 0.65f, 4.55f}, {1.50f, 1.30f, 1.50f}, {0.96f, 0.22f, 0.05f}, true, true);
     objects.back().active = false;
@@ -1261,7 +1274,8 @@ bool Scene::loadOBJIntoMesh(LoadedOBJMesh& target,
     };
 
     std::vector<float> interleaved;
-    interleaved.reserve(triCorners.size() * 14);
+    interleaved.reserve(triCorners.size() * 22);
+    const auto rigBind = ScanRig::bind(target.facesX);
     target.rawVertices.reserve(triCorners.size());
 
     for (size_t i = 0; i + 2 < triCorners.size(); i += 3) {
@@ -1327,13 +1341,16 @@ bool Scene::loadOBJIntoMesh(LoadedOBJMesh& target,
             interleaved.push_back(wArmL);
             interleaved.push_back(wHead);
             interleaved.push_back(wKnee);
+            const auto binding = ScanRig::weights(pts[k], target.facesX, rigBind);
+            interleaved.insert(interleaved.end(), binding.joints.begin(), binding.joints.end());
+            interleaved.insert(interleaved.end(), binding.weights.begin(), binding.weights.end());
             target.rawVertices.push_back(pts[k]);
         }
     }
 
     if (interleaved.empty()) return false;
 
-    const GLsizei stride = 14 * sizeof(float);
+    const GLsizei stride = 22 * sizeof(float);
     glGenVertexArrays(1, &target.VAO);
     glGenBuffers(1, &target.VBO);
     glBindVertexArray(target.VAO);
@@ -1349,7 +1366,11 @@ bool Scene::loadOBJIntoMesh(LoadedOBJMesh& target,
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, stride, (void*)(12 * sizeof(float)));
     glEnableVertexAttribArray(4);
-    target.vertexCount = (int)interleaved.size() / 14;
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, stride, (void*)(14 * sizeof(float)));
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)(18 * sizeof(float)));
+    glEnableVertexAttribArray(6);
+    target.vertexCount = (int)interleaved.size() / 22;
 
     int w = 0, h = 0, ch = 0;
     stbi_set_flip_vertically_on_load(true);
@@ -1451,6 +1472,10 @@ void Scene::render(const Shader& shader, int selectedId) const {
     auto drawCustomAvatar = [&](const LoadedOBJMesh& mesh) {
         if (!mesh.loaded || !mesh.visible) return;
         shader.setBool("uAnimateAvatar", true);
+        shader.setBool("uUseScanRig", mesh.useRig);
+        if (mesh.useRig) shader.setMat4Array("uBones[0]", mesh.bones.data(), ScanRig::count);
+        shader.setInt("uViseme", mesh.viseme);
+        shader.setFloat("uVisemeWeight", mesh.visemeWeight);
         shader.setBool("uMeshFacesX", mesh.facesX);
         shader.setFloat("uWalkPhase", mesh.walkPhase);
         shader.setFloat("uWalkAmp", mesh.walkAmp);
@@ -1477,6 +1502,7 @@ void Scene::render(const Shader& shader, int selectedId) const {
         glBindVertexArray(mesh.VAO);
         glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
         shader.setBool("uAnimateAvatar", false);
+        shader.setBool("uUseScanRig", false);
         shader.setInt("useTexture", 0);
         shader.setInt("uMaterialType", 0);
         shader.setFloat("specularStrength", 0.06f);
@@ -1516,6 +1542,10 @@ void Scene::renderDepth(const Shader& depthShader) const {
     auto drawCustomAvatarDepth = [&](const LoadedOBJMesh& mesh) {
         if (!mesh.loaded || !mesh.visible) return;
         depthShader.setBool("uAnimateAvatar", true);
+        depthShader.setBool("uUseScanRig", mesh.useRig);
+        if (mesh.useRig) depthShader.setMat4Array("uBones[0]", mesh.bones.data(), ScanRig::count);
+        depthShader.setInt("uViseme", mesh.viseme);
+        depthShader.setFloat("uVisemeWeight", mesh.visemeWeight);
         depthShader.setBool("uMeshFacesX", mesh.facesX);
         depthShader.setFloat("uWalkPhase", mesh.walkPhase);
         depthShader.setFloat("uWalkAmp", mesh.walkAmp);
@@ -1529,6 +1559,7 @@ void Scene::renderDepth(const Shader& depthShader) const {
         glBindVertexArray(mesh.VAO);
         glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
         depthShader.setBool("uAnimateAvatar", false);
+        depthShader.setBool("uUseScanRig", false);
     };
 
     drawCustomAvatarDepth(customOBJ);
@@ -1552,6 +1583,38 @@ void Scene::renderDebugNormals(const Shader& lineShader, unsigned int lineVAO, u
     if (lines.empty()) return;
     lineShader.use();
     lineShader.setVec3("lineColor", glm::vec3(0.1f, 0.9f, 1.0f));
+    glBindVertexArray(lineVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, lineVBO);
+    glBufferData(GL_ARRAY_BUFFER, lines.size() * sizeof(glm::vec3), lines.data(), GL_DYNAMIC_DRAW);
+    glDrawArrays(GL_LINES, 0, (GLsizei)lines.size());
+}
+
+void Scene::renderDebugTangents(const Shader& lineShader, unsigned int lineVAO,
+                                unsigned int lineVBO, int selectedId) const {
+    const auto selected = std::find_if(objects.begin(), objects.end(), [&](const SceneObject& o) {
+        return o.active && o.id == selectedId;
+    });
+    if (selected == objects.end()) return;
+    const glm::mat4 model = selected->getModelMatrix();
+    std::vector<glm::vec3> lines;
+    for (size_t i = 0; i + 2 < unitCubeVertices.size(); i += 3) {
+        const auto e1 = unitCubeVertices[i + 1] - unitCubeVertices[i];
+        const auto e2 = unitCubeVertices[i + 2] - unitCubeVertices[i];
+        const auto uv1 = unitCubeUVs[i + 1] - unitCubeUVs[i];
+        const auto uv2 = unitCubeUVs[i + 2] - unitCubeUVs[i];
+        const float det = uv1.x * uv2.y - uv1.y * uv2.x;
+        if (std::abs(det) < 1e-6f) continue;
+        const auto tangent = glm::mat3(model) * ((e1 * uv2.y - e2 * uv1.y) / det);
+        if (glm::length(tangent) < 1e-6f) continue;
+        const auto center = (unitCubeVertices[i] + unitCubeVertices[i + 1] + unitCubeVertices[i + 2]) / 3.0f;
+        const auto point = glm::vec3(model * glm::vec4(center, 1.0f));
+        const auto normal = glm::normalize(glm::mat3(glm::transpose(glm::inverse(model))) * unitCubeNormals[i]);
+        lines.push_back(point + normal * 0.02f);
+        lines.push_back(lines.back() + glm::normalize(tangent) * 0.65f);
+    }
+    if (lines.empty()) return;
+    lineShader.use();
+    lineShader.setVec3("lineColor", {1.0f, 0.45f, 0.1f});
     glBindVertexArray(lineVAO);
     glBindBuffer(GL_ARRAY_BUFFER, lineVBO);
     glBufferData(GL_ARRAY_BUFFER, lines.size() * sizeof(glm::vec3), lines.data(), GL_DYNAMIC_DRAW);

@@ -4,6 +4,9 @@ import csv
 import json
 import time
 import unicodedata
+import subprocess
+from urllib.request import Request, build_opener, ProxyHandler
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from dotenv import load_dotenv
 
@@ -13,13 +16,6 @@ try:
     import speech_recognition as sr
 except ImportError:
     sr = None
-
-try:
-    import pyttsx3
-    tts_engine = pyttsx3.init()
-    tts_engine.setProperty("rate", int(os.getenv("TTS_RATE", "165")))
-except Exception:
-    tts_engine = None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_CSV = os.path.join(BASE_DIR, "stt_tts_metrics.csv")
@@ -54,6 +50,8 @@ def _log_metric_row(
     tts_ms: float,
     total_ms: float,
 ):
+    if os.getenv("VOICE_LOG_METRICS", "0") != "1":
+        return
     _ensure_metrics_csv()
     intents_str = ";".join(a["intent"] for a in actions) if actions else ""
     params_str = ";".join(a["parameter"] for a in actions) if actions else ""
@@ -96,6 +94,8 @@ INTENT_PATTERNS = [
 LOCATION_PATTERNS = [
     ("Mampara_Vidrio_Salida",    re.compile(r"\b(?:acceso\s+principal|entrada\s+principal|salida\s+principal|mampara(?:\s+de\s+vidrio)?|salida\s+unica)\b")),
     ("Escalera_01_Piso3",        re.compile(r"\b(?:escalera(?:\s*0?1)?|escaleras)\b")),
+    ("Puerta_Este_LabA",         re.compile(r"\bpuerta\s+este\b")),
+    ("Puerta_Oeste_LabA",        re.compile(r"\bpuerta\s+oeste\b")),
     ("Laboratorio_A",            re.compile(r"\b(?:laboratorio\s*a|lab\s*a)\b")),
     ("Laboratorio_C",            re.compile(r"\b(?:laboratorio\s*c|lab\s*c)\b")),
     ("Laboratorio_Computo_Oeste", re.compile(r"\b(?:laboratorio(?:\s+de\s+computo)?\s+oeste|lab\s+oeste)\b")),
@@ -120,7 +120,7 @@ def _default_parameter_for_intent(intent: str, clause_loc: str, full_loc: str) -
     if intent == "evacuar":
         return loc if loc else "Laboratorio_A"
     if intent == "bloquear_ruta":
-        return loc if loc else "Pasillo_Sur"
+        return loc
     if intent == "comparar_rutas":
         return loc if loc else "Mampara_Vidrio_Salida"
     if intent == "inspeccionar":
@@ -141,15 +141,13 @@ def _classify_single_clause(norm_clause: str, full_loc: str):
             return intent, _default_parameter_for_intent(intent, clause_loc, full_loc)
 
     # Si solo se menciono un destino sin verbo explicito
-    if clause_loc:
-        return "moverse", clause_loc
     return None, ""
 
 
 def classify_intents_local(text: str):
     """Clasificador determinista por reglas con regex \\b y soporte de comandos compuestos."""
     norm_full = normalize_text(text)
-    if not norm_full.strip():
+    if not norm_full.strip() or re.search(r"\b(?:no|nunca)\s+(?:bloque\w*|cierre\w*|cierr\w*|apag\w*|activ\w*|muev\w*|evacu\w*|siga\w*|vaya\w*|ejecut\w*)\b", norm_full):
         return [{"intent": "desconocido", "parameter": ""}]
 
     full_loc = extract_location(norm_full)
@@ -161,6 +159,8 @@ def classify_intents_local(text: str):
         intent, param = _classify_single_clause(clause, full_loc)
         if intent is None:
             continue
+        if intent == "bloquear_ruta" and not param:
+            return [{"intent": "desconocido", "parameter": ""}]
         key = (intent, param)
         if key not in seen:
             seen.add(key)
@@ -177,52 +177,133 @@ def classify_intent_local(text: str):
     return actions[0]["intent"], actions[0]["parameter"]
 
 
-def generate_visemes(text: str):
-    """Genera línea temporal de 6 visemas (0..5)."""
-    cues = []
-    t = 0.0
-    for ch in text.lower():
-        v = 0
-        if ch in "aá":
-            v = 1
-        elif ch in "eé":
-            v = 2
-        elif ch in "iíy":
-            v = 3
-        elif ch in "oó":
-            v = 4
-        elif ch in "uúmpb":
-            v = 5
-        if v > 0:
-            cues.append({"viseme": v, "start": round(t, 3), "end": round(t + 0.085, 3)})
-        t += 0.062
-    return cues
+BLOCKABLE = {"Pasillo_Centro", "Mampara_Vidrio_Salida", "Escalera_01_Piso3",
+             "Puerta_Este_LabA", "Puerta_Oeste_LabA"}
+DESTINATION_ACTIONS = {"moverse", "inspeccionar", "evacuar", "bloquear_ruta", "comparar_rutas"}
+REJECTED = [{"intent": "desconocido", "parameter": ""}]
+
+
+def validate_model_actions(output, scene):
+    available = set(scene.get("available_nodes", []))
+    known = {name for name, _ in INTENT_PATTERNS}
+    if not isinstance(output, dict) or set(output) != {"actions"}:
+        raise ValueError("objeto de acciones invalido")
+    actions = output["actions"]
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 5:
+        raise ValueError("cantidad de acciones invalida")
+    for action in actions:
+        if not isinstance(action, dict) or set(action) != {"intent", "parameter"}:
+            raise ValueError("campos invalidos")
+        intent, param = action["intent"], action["parameter"]
+        if not isinstance(intent, str) or not isinstance(param, str):
+            raise ValueError("tipos invalidos")
+        if intent == "desconocido" and len(actions) == 1 and not param:
+            return REJECTED
+        if intent not in known:
+            raise ValueError("accion no permitida")
+        if intent in DESTINATION_ACTIONS and param not in available:
+            raise ValueError("falta un destino reconocido")
+        if intent not in DESTINATION_ACTIONS and param:
+            raise ValueError("parametro no aplicable")
+        if intent == "bloquear_ruta" and param not in BLOCKABLE:
+            raise ValueError("obstaculo no disponible")
+    return actions
+
+
+def interpret(text, scene, opener=None):
+    local = classify_intents_local(text)
+    model = os.getenv("OLLAMA_MODEL", "").strip()
+    if not model or not text.strip():
+        return local, "reglas"
+    # No se permite que el modelo reinterprete negaciones peligrosas como orden afirmativa.
+    if re.search(r"\b(?:no|nunca)\s+(?:bloque\w*|cierr\w*|apag\w*|activ\w*|muev\w*|evacu\w*)\b", normalize_text(text)):
+        return REJECTED, "guardia"
+    fields = ("scenario", "avatar_pos", "target_avatar", "blocked_nodes", "available_nodes",
+              "evacuated", "trapped", "blackout", "emergency_lights")
+    state = {key: scene[key] for key in fields if key in scene}
+    names = [name for name, _ in INTENT_PATTERNS] + ["desconocido"]
+    schema = {"type": "object", "additionalProperties": False, "required": ["actions"],
+              "properties": {"actions": {"type": "array", "minItems": 1, "maxItems": 5,
+                "items": {"type": "object", "additionalProperties": False,
+                          "required": ["intent", "parameter"],
+                          "properties": {"intent": {"enum": names}, "parameter": {"type": "string"}}}}}}
+    request = {"model": model, "stream": False, "format": schema, "options": {"temperature": 0, "num_predict": 180},
+               "messages": [
+                   {"role": "system", "content": (
+                       "Clasifica exclusivamente comandos del simulador academico. Devuelve actions en secuencia. "
+                       "Los comandos con destino (moverse, inspeccionar, evacuar, bloquear_ruta, comparar_rutas) "
+                       "requieren un nodo exacto de available_nodes; comparar_rutas consulta desde la ubicacion "
+                       "actual, con destino Salida_Principal_Piso1. Para los demas usa parameter vacio. "
+                       "Si la orden es ambigua, negativa, no autorizada o no corresponde al simulador, "
+                       "devuelve una unica accion desconocido con parametro vacio. No inventes posiciones ni resultados.")},
+                   {"role": "user", "content": json.dumps({"transcripcion": text[:500], "estado": state})}]}
+    try:
+        client = opener or build_opener(ProxyHandler({}))
+        conn = Request("http://127.0.0.1:11434/api/chat", data=json.dumps(request).encode("utf-8"),
+                       headers={"Content-Type": "application/json"}, method="POST")
+        with client.open(conn, timeout=7) as response:
+            output = json.loads(response.read(100000))
+        return validate_model_actions(json.loads(output["message"]["content"]), scene), "ollama_local"
+    except (OSError, ValueError, KeyError, TypeError):
+        return local, "reglas_fallback"
+
+
+# Agrupa los visemas nativos de SAPI en siete formas visibles, más silencio.
+SAPI_SHAPES = (0, 1, 1, 4, 2, 2, 3, 5, 4, 4, 4, 1, 2, 5, 3, 6, 6, 3, 6, 2, 2, 7)
+
+
+def synthesize(text):
+    if os.name != "nt" or not text.strip():
+        return {"audio": "", "visemes": [], "voice": ""}
+    request = {"text": text[:800], "rate": max(-10, min(10, int(os.getenv("SAPI_RATE", "0")))),
+               "voice": os.getenv("SAPI_VOICE", "")}
+    script = Path(__file__).with_name("synthesize_windows.ps1")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", str(script)],
+        input=json.dumps(request), capture_output=True, encoding="utf-8", errors="replace", timeout=15,
+        check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    data = json.loads(result.stdout)
+    data["visemes"] = [{"viseme": SAPI_SHAPES[c["id"]], "start": c["start"], "end": c["end"]}
+                       for c in data.pop("cues") if 0 <= c["id"] < len(SAPI_SHAPES)]
+    return data
+
+
+def select_transcription(result, threshold=0.55):
+    if not isinstance(result, dict):
+        return "", "sin_transcripcion"
+    alternatives = result.get("alternative", [])
+    for item in alternatives:
+        transcript = item.get("transcript", "").strip()
+        confidence = item.get("confidence")
+        if transcript and (confidence is None or confidence >= threshold):
+            return transcript, "ok" if confidence is not None else "confianza_no_informada"
+    return "", "confianza_baja" if alternatives else "sin_transcripcion"
 
 
 def listen_microphone():
-    """Captura voz con micrófono real (Google Web Speech) o devuelve fallback explícito [SIMULADO]."""
-    fallback_text = "[SIMULADO] Dirígete al laboratorio y verifica si la Mampara de Vidrio (Salida Única) está bloqueada"
+    """Detecta el fin de la captura; STT externo solo cuando el usuario lo inicia."""
     if sr is None:
-        return fallback_text, True
-
+        return "", "microfono_no_disponible", None
     r = sr.Recognizer()
+    r.operation_timeout = 6
     try:
         with sr.Microphone() as source:
-            print("[STT] Escuchando micrófono...")
             r.adjust_for_ambient_noise(source, duration=0.4)
             audio = r.listen(source, timeout=6, phrase_time_limit=8)
-    except Exception as e:
-        print(f"[STT] Micrófono no disponible ({e}). Usando fallback simulado.")
-        return fallback_text, True
-
+        captured = time.perf_counter()
+    except sr.WaitTimeoutError:
+        return "", "silencio", None
+    except Exception:
+        return "", "microfono_no_disponible", None
     try:
-        lang = os.getenv("STT_LANGUAGE", "es-PE")
-        text = r.recognize_google(audio, language=lang)
-        print(f"[STT] Transcripción: {text}")
-        return text, False
-    except Exception as e:
-        print(f"[STT] Error/Silencio: {e}")
-        return "", False
+        result = r.recognize_google(audio, language=os.getenv("STT_LANGUAGE", "es-PE"), show_all=True)
+        transcript, status = select_transcription(result)
+        return transcript, status, captured
+    except sr.RequestError:
+        return "", "error_red_stt", captured
+    except Exception:
+        return "", "sin_transcripcion", captured
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -235,19 +316,30 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
-        payload = json.loads(raw) if raw else {}
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 <= length <= 32768:
+                return self._send_json({"error": "peticion demasiado grande"}, 413)
+            raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("se requiere un objeto")
+        except (ValueError, UnicodeError):
+            return self._send_json({"error": "JSON invalido"}, 400)
 
-        if self.path == "/voice_turn":
+        if self.path in ("/voice_turn", "/interpret"):
+            if self.path == "/interpret" and not isinstance(payload.get("text"), str):
+                return self._send_json({"error": "texto requerido"}, 400)
             t_total_0 = time.perf_counter()
 
             t_stt_0 = time.perf_counter()
-            transcript, simulated = listen_microphone()
+            transcript, stt_status, captured = (listen_microphone() if self.path == "/voice_turn"
+                                               else (payload["text"][:500], "texto", None))
+            simulated = stt_status == "microfono_no_disponible"
             stt_ms = (time.perf_counter() - t_stt_0) * 1000.0
 
             t_nlu_0 = time.perf_counter()
-            actions = classify_intents_local(transcript)
+            actions, interpreter = interpret(transcript, payload)
             nlu_ms = (time.perf_counter() - t_nlu_0) * 1000.0
 
             total_ms = (time.perf_counter() - t_total_0) * 1000.0
@@ -265,6 +357,10 @@ class Handler(BaseHTTPRequestHandler):
 
             self._send_json({
                 "transcript": transcript,
+                "interpreter": interpreter,
+                "stt_status": stt_status,
+                "post_capture_ms": (round((time.perf_counter() - captured) * 1000, 3)
+                                    if captured is not None else None),
                 "simulated": simulated,
                 "intent": actions[0]["intent"],
                 "parameter": actions[0]["parameter"],
@@ -276,41 +372,23 @@ class Handler(BaseHTTPRequestHandler):
 
         elif self.path == "/speak":
             text = payload.get("text", "")
+            if not isinstance(text, str):
+                return self._send_json({"error": "texto invalido"}, 400)
             t_tts_0 = time.perf_counter()
-            visemes = generate_visemes(text)
-            audio_played = False
-            if tts_engine is not None and text:
-                try:
-                    tts_engine.say(text)
-                    tts_engine.runAndWait()
-                    audio_played = True
-                except Exception as e:
-                    print(f"[TTS] Error reproduciendo audio: {e}")
+            try:
+                result = synthesize(text)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print("[TTS] No se pudo sintetizar:", type(exc).__name__)
+                result = {"audio": "", "visemes": [], "voice": ""}
             tts_ms = (time.perf_counter() - t_tts_0) * 1000.0
-
-            _log_metric_row(
-                event="speak",
-                simulated=(not audio_played),
-                transcript=text,
-                actions=[],
-                stt_ms=0.0,
-                nlu_ms=0.0,
-                tts_ms=tts_ms,
-                total_ms=tts_ms,
-            )
-
-            self._send_json({
-                "status": "ok",
-                "audio_played": audio_played,
-                "simulated": (not audio_played),
-                "tts_latency_ms": round(tts_ms, 3),
-                "visemes": visemes,
-            })
+            result["tts_latency_ms"] = round(tts_ms, 3)
+            _log_metric_row("speak", not bool(result["audio"]), "", [], 0.0, 0.0, tts_ms, tts_ms)
+            self._send_json(result)
         else:
             self._send_json({"error": "endpoint no encontrado"}, 404)
 
 
 if __name__ == "__main__":
-    port = int(os.getenv("VOICE_SERVER_PORT", "8765"))
+    port = 8765  # debe coincidir con el cliente C++
     print(f"=== Microservicio STT/NLU/TTS activo en http://127.0.0.1:{port} ===")
     HTTPServer(("127.0.0.1", port), Handler).serve_forever()

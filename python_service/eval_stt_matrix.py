@@ -1,6 +1,9 @@
 # Evalúa el clasificador determinista NLU (regex \b, comandos compuestos y extracción de ubicación)
+import argparse
 import csv
+import io
 import time
+from contextlib import nullcontext
 from server import classify_intents_local
 
 # Formato: (hablante, ruido, frase, lista_esperada_de_(intent, param))
@@ -23,8 +26,12 @@ TEST_CASES = [
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Prueba determinista de texto; no mide STT de audio.")
+    parser.add_argument("--output", help="Ruta opcional para guardar el CSV")
+    output = parser.parse_args().output
     ok = 0
-    with open("matriz_confusion_stt.csv", "w", newline="", encoding="utf-8") as f:
+    destination = open(output, "w", newline="", encoding="utf-8") if output else nullcontext(io.StringIO())
+    with destination as f:
         w = csv.writer(f)
         w.writerow(["hablante", "ruido", "frase", "esperado", "predicho", "latencia_nlu_ms", "acierto"])
         for h, r, frase, esperado in TEST_CASES:
@@ -41,7 +48,8 @@ def main():
             print(f"[{status}] \"{frase}\" -> {pred_str} ({nlu_ms:.3f} ms)")
 
     print(f"\nTasa de exito de intencion/rechazo: {ok}/{len(TEST_CASES)} ({100.0 * ok / len(TEST_CASES):.1f}%)")
-    print("Archivo generado: matriz_confusion_stt.csv")
+    if output:
+        print(f"Archivo generado: {output}")
     if ok != len(TEST_CASES):
         raise SystemExit(1)
 

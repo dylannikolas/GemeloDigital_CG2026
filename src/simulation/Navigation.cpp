@@ -15,8 +15,8 @@ void NavigationGraph::initDefaultGraph() {
     // El extremo Oeste (X = -22.9) esta cerrado con pared y ventana fija (sin salida alterna).
     add(0, "Pasillo_Oeste",             {-20.0f, 6.6f,  0.0f}, {1, 8, 13});
     add(1, "Pasillo_Aula1",             {-10.0f, 6.6f,  0.0f}, {0, 2, 9});
-    add(2, "Pasillo_Centro",            { -2.0f, 6.6f,  0.0f}, {1, 3, 10});
-    add(3, "Pasillo_Aula2",             {  5.0f, 6.6f,  0.0f}, {2, 4, 11, 14});
+    add(2, "Pasillo_Centro",            { -2.0f, 6.6f,  0.0f}, {1, 3, 10, 32});
+    add(3, "Pasillo_Aula2",             {  5.0f, 6.6f,  0.0f}, {2, 4, 11, 31});
     add(4, "Pasillo_Direccion",         { 12.0f, 6.6f,  0.0f}, {3, 5, 12, 15});
     add(5, "Pasillo_LabC",              { 19.0f, 6.6f,  0.0f}, {4, 6, 16});
     add(6, "Mampara_Vidrio_Salida",     { 22.15f, 6.6f, 0.0f}, {5, 7});
@@ -31,7 +31,7 @@ void NavigationGraph::initDefaultGraph() {
 
     // 3er Piso - Ala Sur (Z > 0)
     add(13, "Cubiculos_308",            {-20.0f, 6.6f,  3.2f}, {0});
-    add(14, "Laboratorio_A",            {  5.0f, 6.6f,  4.5f}, {3});
+    add(14, "Laboratorio_A",            {  5.0f, 6.6f,  4.5f}, {33});
     add(15, "Sala_Profesores",          {  9.8f, 6.6f,  4.0f}, {4});
     add(16, "Laboratorio_C",            { 19.0f, 6.6f,  4.5f}, {5});
 
@@ -53,6 +53,12 @@ void NavigationGraph::initDefaultGraph() {
 
     // 1er Piso / Planta Baja: Salida oficial al exterior conectada desde la bajada de la Mampara de Vidrio
     add(29, "Salida_Principal_Piso1",   { 21.5f, 0.2f,  4.8f}, {23});
+
+    // Dos puertas ya modeladas en Scene.cpp. Ambas convergen a la salida oficial.
+    add(30, "Paso_Interior_LabA_Oeste", {-2.0f, 6.6f,  2.6f}, {32, 33});
+    add(31, "Puerta_Este_LabA",         { 5.0f, 6.6f,  1.6f}, {3, 33});
+    add(32, "Puerta_Oeste_LabA",        {-2.0f, 6.6f,  1.6f}, {2, 30});
+    add(33, "Paso_Interior_LabA_Este",  { 5.0f, 6.6f,  2.6f}, {14, 30, 31});
 }
 
 int NavigationGraph::findNearestNode(const glm::vec3& pos) const {
@@ -103,7 +109,7 @@ void NavigationGraph::clearHazardPenalties() {
     for (auto& n : nodes) n.hazardPenalty = 0.0f;
 }
 
-std::vector<int> NavigationGraph::computePathAStar(int startId, int goalId) const {
+std::vector<int> NavigationGraph::computePathAStar(int startId, int goalId, int skipA, int skipB) const {
     if (startId < 0 || goalId < 0 || startId >= (int)nodes.size() || goalId >= (int)nodes.size()) return {};
     if (nodes[goalId].blocked) return {};
 
@@ -132,6 +138,7 @@ std::vector<int> NavigationGraph::computePathAStar(int startId, int goalId) cons
         }
 
         for (int nb : nodes[cur].neighbors) {
+            if ((cur == skipA && nb == skipB) || (cur == skipB && nb == skipA)) continue;
             if (nodes[nb].blocked && nb != startId) continue;
             float tentativeG = gScore[cur] + glm::distance(nodes[cur].position, nodes[nb].position) + nodes[nb].hazardPenalty;
             if (tentativeG < gScore[nb]) {
@@ -143,6 +150,22 @@ std::vector<int> NavigationGraph::computePathAStar(int startId, int goalId) cons
         }
     }
     return {};
+}
+
+std::vector<int> NavigationGraph::computeAlternativePath(const std::vector<int>& primary) const {
+    std::vector<int> best;
+    float bestCost = 0.0f;
+    for (size_t i = 1; i < primary.size(); ++i) {
+        auto candidate = computePathAStar(primary.front(), primary.back(), primary[i - 1], primary[i]);
+        if (candidate.empty()) continue;
+        float cost = computePathDistance(candidate);
+        for (size_t j = 1; j < candidate.size(); ++j) cost += nodes[candidate[j]].hazardPenalty;
+        if (best.empty() || cost < bestCost) {
+            best = candidate;
+            bestCost = cost;
+        }
+    }
+    return best;
 }
 
 float NavigationGraph::computePathDistance(const std::vector<int>& path) const {

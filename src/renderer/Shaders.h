@@ -5,6 +5,10 @@ inline const char* SHADOW_VERTEX_SHADER = R"(
 layout (location = 0) in vec3 aPos;
 layout (location = 3) in vec4 aJointWeights; // x=legR, y=legL, z=armR, w=armL
 layout (location = 4) in vec2 aHeadKnee;     // x=head, y=knee
+layout (location = 5) in vec4 aBoneIndex;
+layout (location = 6) in vec4 aBoneWeight;
+uniform bool uUseScanRig;
+uniform mat4 uBones[23];
 
 uniform mat4 lightSpaceMatrix;
 uniform mat4 model;
@@ -13,6 +17,36 @@ uniform bool uMeshFacesX;
 uniform float uWalkPhase;
 uniform float uWalkAmp;
 uniform float uTimeSec;
+
+uniform int uViseme;
+uniform float uVisemeWeight;
+
+mat4 skinMatrix() {
+    return aBoneWeight.x * uBones[int(aBoneIndex.x)] + aBoneWeight.y * uBones[int(aBoneIndex.y)]
+         + aBoneWeight.z * uBones[int(aBoneIndex.z)] + aBoneWeight.w * uBones[int(aBoneIndex.w)];
+}
+
+vec3 deformLips(vec3 p) {
+    if (uViseme == 0 || uVisemeWeight <= 0.0) return p;
+    float lateral = uMeshFacesX ? -p.z : p.x;
+    float front = uMeshFacesX ? p.x : p.z;
+    float y = p.y - 1.52;
+    float influence = (1.0 - smoothstep(0.025, 0.068, abs(lateral)))
+                    * (1.0 - smoothstep(0.014, 0.050, abs(y)))
+                    * smoothstep(0.018, 0.074, front) * uVisemeWeight;
+    float opening = uViseme == 1 ? 0.85 : uViseme == 3 ? 0.23 : uViseme == 5 ? 0.26 : uViseme == 7 ? -0.4 : 0.48;
+    float spread = uViseme == 4 || uViseme == 5 ? -0.4 : uViseme == 7 ? 0.02 : 0.24;
+    float protrusion = uViseme == 4 || uViseme == 5 || uViseme == 6 ? 0.009 : 0.0;
+    p.y += y * opening * influence;
+    if (uMeshFacesX) {
+        p.z += p.z * spread * influence;
+        p.x += protrusion * influence;
+    } else {
+        p.x += p.x * spread * influence;
+        p.z += protrusion * influence;
+    }
+    return p;
+}
 
 vec3 rotPivotX(vec3 p, vec3 pivot, float a) {
     vec3 d = p - pivot;
@@ -34,7 +68,9 @@ vec3 rotPivotY(vec3 p, vec3 pivot, float a) {
 
 void main() {
     vec3 localPos = aPos;
-    if (uAnimateAvatar) {
+    if (uUseScanRig) {
+        localPos = (skinMatrix() * vec4(deformLips(localPos), 1.0)).xyz;
+    } else if (uAnimateAvatar) {
         float vy = aPos.y;
         float lat = uMeshFacesX ? (-aPos.z) : aPos.x; // <0 derecha, >0 izquierda
         float absLat = abs(lat);
@@ -143,6 +179,10 @@ layout (location = 1) in vec3 aNormal;
 layout (location = 2) in vec2 aTexCoord;
 layout (location = 3) in vec4 aJointWeights; // x=legR, y=legL, z=armR, w=armL
 layout (location = 4) in vec2 aHeadKnee;     // x=head, y=knee
+layout (location = 5) in vec4 aBoneIndex;
+layout (location = 6) in vec4 aBoneWeight;
+uniform bool uUseScanRig;
+uniform mat4 uBones[23];
 
 out vec3 FragPos;
 out vec3 Normal;
@@ -164,6 +204,33 @@ uniform float uTimeSec;
 uniform int uIsMouthPart;
 uniform int uViseme;       // 0=Silencio, 1=A, 2=E, 3=I, 4=O, 5=U/M
 uniform float uVisemeWeight;
+
+mat4 skinMatrix() {
+    return aBoneWeight.x * uBones[int(aBoneIndex.x)] + aBoneWeight.y * uBones[int(aBoneIndex.y)]
+         + aBoneWeight.z * uBones[int(aBoneIndex.z)] + aBoneWeight.w * uBones[int(aBoneIndex.w)];
+}
+
+vec3 deformLips(vec3 p) {
+    if (uViseme == 0 || uVisemeWeight <= 0.0) return p;
+    float lateral = uMeshFacesX ? -p.z : p.x;
+    float front = uMeshFacesX ? p.x : p.z;
+    float y = p.y - 1.52;
+    float influence = (1.0 - smoothstep(0.025, 0.068, abs(lateral)))
+                    * (1.0 - smoothstep(0.014, 0.050, abs(y)))
+                    * smoothstep(0.018, 0.074, front) * uVisemeWeight;
+    float opening = uViseme == 1 ? 0.85 : uViseme == 3 ? 0.23 : uViseme == 5 ? 0.26 : uViseme == 7 ? -0.4 : 0.48;
+    float spread = uViseme == 4 || uViseme == 5 ? -0.4 : uViseme == 7 ? 0.02 : 0.24;
+    float protrusion = uViseme == 4 || uViseme == 5 || uViseme == 6 ? 0.009 : 0.0;
+    p.y += y * opening * influence;
+    if (uMeshFacesX) {
+        p.z += p.z * spread * influence;
+        p.x += protrusion * influence;
+    } else {
+        p.x += p.x * spread * influence;
+        p.z += protrusion * influence;
+    }
+    return p;
+}
 
 vec3 rotPivotX(vec3 p, vec3 pivot, float a) {
     vec3 d = p - pivot;
@@ -202,7 +269,11 @@ void main() {
     vec3 localPos = aPos;
     vec3 localNorm = aNormal;
 
-    if (uAnimateAvatar) {
+    if (uUseScanRig) {
+        mat4 skin = skinMatrix();
+        localPos = (skin * vec4(deformLips(localPos), 1.0)).xyz;
+        localNorm = normalize(mat3(skin) * localNorm);
+    } else if (uAnimateAvatar) {
         float vy = aPos.y;
         float lat = uMeshFacesX ? (-aPos.z) : aPos.x; // <0 derecha, >0 izquierda
         float absLat = abs(lat);
@@ -353,6 +424,13 @@ void main() {
             localPos.y *= (1.0 + 0.25 * w);
             localPos.x *= (1.0 - 0.45 * w);
             localPos.z += 0.03 * w;
+        } else if (uViseme == 6) {
+            localPos.y *= (1.0 + 0.48 * w);
+            localPos.x *= (1.0 + 0.23 * w);
+            localPos.z += 0.16 * w;
+        } else if (uViseme == 7) {
+            localPos.y *= (1.0 - 0.55 * w);
+            localPos.x *= (1.0 + 0.08 * w);
         }
     }
 

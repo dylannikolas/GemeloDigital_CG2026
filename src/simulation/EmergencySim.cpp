@@ -78,6 +78,9 @@ void EmergencySimulation::reset(NavigationGraph& nav, Scene& scene) {
     scene.setObstacleActive("Obstaculo_Escalera_01", false);
     scene.setObstacleActive("Obstaculo_Pasillo_Centro", false);
     scene.setObstacleActive("Obstaculo_Incendio_LabA", false);
+    scene.setObstacleActive("Obstaculo_Foco_Seleccionado", false);
+    scene.setObstacleActive("Obstaculo_Puerta_Este_LabA", false);
+    scene.setObstacleActive("Obstaculo_Puerta_Oeste_LabA", false);
     init(nav);
 }
 
@@ -93,11 +96,15 @@ void EmergencySimulation::triggerScenario(EmergencyScenario sc, NavigationGraph&
     scene.setObstacleActive("Obstaculo_Escalera_01", false);
     scene.setObstacleActive("Obstaculo_Pasillo_Centro", false);
     scene.setObstacleActive("Obstaculo_Incendio_LabA", false);
+    scene.setObstacleActive("Obstaculo_Foco_Seleccionado", false);
+    scene.setObstacleActive("Obstaculo_Puerta_Este_LabA", false);
+    scene.setObstacleActive("Obstaculo_Puerta_Oeste_LabA", false);
     init(nav);
 
     scenario = sc;
     metrics.elapsedSec = 0.0f;
     if (sc == EmergencyScenario::FIRE) {
+        fireFocus = {5.0f, 6.6f, 2.2f};
         smokeDensity = 0.14f;
         blackout = true;
         emergencyLights = true;
@@ -141,6 +148,51 @@ void EmergencySimulation::triggerScenario(EmergencyScenario sc, NavigationGraph&
     }
 }
 
+bool EmergencySimulation::triggerFireAt(int nodeId, NavigationGraph& nav, Scene& scene) {
+    if (nodeId < 0 || nodeId >= int(nav.nodes.size())) return false;
+    if (nav.nodes[nodeId].label == "Laboratorio_A") {
+        triggerScenario(EmergencyScenario::FIRE, nav, scene);
+        return true;
+    }
+    reset(nav, scene);
+    scenario = EmergencyScenario::FIRE;
+    smokeDensity = 0.14f;
+    blackout = true;
+    emergencyLights = true;
+    fireFocus = nav.nodes[nodeId].position;
+    for (auto& obj : scene.objects) {
+        if (obj.name != "Obstaculo_Foco_Seleccionado") continue;
+        obj.position = fireFocus + glm::vec3(0.0f, 0.55f, 0.0f);
+        obj.active = true;
+        break;
+    }
+    nav.setNodeBlocked(nodeId, true);
+    const auto& label = nav.nodes[nodeId].label;
+    if (label == "Mampara_Vidrio_Salida" || label == "Escalera_01_Piso3") {
+        nav.setNodeBlockedByLabel("Mampara_Vidrio_Salida", true);
+        nav.setNodeBlockedByLabel("Escalera_01_Piso3", true);
+    }
+    for (auto& n : nav.nodes) {
+        if (std::abs(n.position.y - fireFocus.y) > 1.0f) continue;
+        const float d = glm::distance(n.position, fireFocus);
+        n.hazardPenalty = 18.0f * std::max(0.0f, 1.0f - d / 8.0f);
+    }
+    relocateAgentsOutsideObstacle("Obstaculo_Foco_Seleccionado", nav, scene);
+    commandEvacuateAll(nav);
+    return true;
+}
+
+static void recordRoute(AgentEntity& agent, const std::vector<int>& path, const NavigationGraph& nav) {
+    std::string route;
+    for (int node : path) {
+        if (!route.empty()) route += ">";
+        route += nav.nodes[node].label;
+    }
+    if (route.empty()) route = "SIN_RUTA";
+    if (agent.routeHistory.empty() || route != agent.routeHistory.back())
+        agent.routeHistory.push_back(route);
+}
+
 void EmergencySimulation::recalculatePath(int agentIdx, const NavigationGraph& nav) {
     if (agentIdx < 0 || agentIdx >= (int)agents.size()) return;
     running = true;
@@ -155,6 +207,7 @@ void EmergencySimulation::recalculatePath(int agentIdx, const NavigationGraph& n
 
     int start = nav.findNearestNode(ag.avatar.position);
     ag.currentPath = nav.computePathAStar(start, ag.goalNode);
+    recordRoute(ag, ag.currentPath, nav);
     trimRedundantFirstWaypoint(ag.avatar.position, ag.currentPath, nav);
     ag.pathStep = 0;
     ag.segmentStartPos = ag.avatar.position;
@@ -289,7 +342,9 @@ void EmergencySimulation::applyDynamicBlock(const std::string& routeLabel, Navig
                    [](unsigned char c) { return (char)std::tolower(c); });
 
     std::string obstacleName;
-    if (low.find("laboratorio") != std::string::npos || low.find("lab") != std::string::npos ||
+    if (lbl == "Puerta_Este_LabA" || lbl == "Puerta_Oeste_LabA") {
+        obstacleName = "Obstaculo_" + lbl;
+    } else if (low.find("laboratorio") != std::string::npos || low.find("lab") != std::string::npos ||
         low.find("incendio") != std::string::npos || low.find("fuego") != std::string::npos) {
         nav.setNodeBlockedByLabel("Laboratorio_A", true);
         obstacleName = "Obstaculo_Incendio_LabA";
@@ -321,6 +376,7 @@ void EmergencySimulation::commandEvacuateAll(const NavigationGraph& nav) {
         int start = nav.findNearestNode(agents[i].avatar.position);
         std::vector<int> chosen = (mainExit >= 0) ? nav.computePathAStar(start, mainExit) : std::vector<int>{};
 
+        recordRoute(agents[i], chosen, nav);
         trimRedundantFirstWaypoint(agents[i].avatar.position, chosen, nav);
         agents[i].currentPath = chosen;
         agents[i].pathStep = 0;
@@ -368,17 +424,24 @@ int EmergencySimulation::findFarthestAgentFromExits(const NavigationGraph& nav) 
 }
 
 std::string EmergencySimulation::compareRoutesReport(const NavigationGraph& nav, int fromNode) const {
-    int mampara = nav.findNodeByLabel("Mampara_Vidrio_Salida");
-    int exitP1  = nav.findNodeByLabel("Salida_Principal_Piso1");
-    auto pMam = nav.computePathAStar(fromNode, mampara);
-    auto pP1  = nav.computePathAStar(fromNode, exitP1);
+    int exitP1 = nav.findNodeByLabel("Salida_Principal_Piso1");
+    auto primary = nav.computePathAStar(fromNode, exitP1);
+    if (primary.empty()) return "No hay ruta habilitada hacia la salida oficial.";
+    auto alternative = nav.computeAlternativePath(primary);
+    auto door = [&](const std::vector<int>& path) {
+        for (int node : path) {
+            const auto& label = nav.nodes[node].label;
+            if (label == "Puerta_Este_LabA") return " por puerta este";
+            if (label == "Puerta_Oeste_LabA") return " por puerta oeste";
+        }
+        return "";
+    };
     std::ostringstream ss;
-    ss << "Mampara de Vidrio (Salida Unica): "
-       << (pMam.empty() ? "BLOQUEADA (sin salida alterna)"
-                        : ("DESPEJADA, " + std::to_string((int)nav.computePathDistance(pMam)) + " m"))
-       << " | Bajada Escalera Principal -> Piso 1: "
-       << (pP1.empty() ? "BLOQUEADA"
-                       : (std::to_string((int)nav.computePathDistance(pP1)) + " m"));
+    ss << "Ruta principal" << door(primary) << ": " << (int)nav.computePathDistance(primary) << " m.";
+    if (alternative.empty()) ss << " Sin ruta alternativa desde esta posicion.";
+    else ss << " Ruta alternativa" << door(alternative) << ": "
+            << (int)nav.computePathDistance(alternative) << " m.";
+    ss << " Salida oficial compartida: Mampara y escalera.";
     return ss.str();
 }
 
@@ -454,7 +517,7 @@ void EmergencySimulation::stepFixed(float dt, const NavigationGraph& nav, const 
                         // Reduccion global por baja visibilidad en humo
                         speedFactor *= std::max(0.66f, 1.0f - smokeDensity * 1.8f);
                     }
-                    if (scenario == EmergencyScenario::FIRE && ag.avatar.position.y > 5.0f) {
+                    if (scenario == EmergencyScenario::FIRE && std::abs(ag.avatar.position.y - fireFocus.y) < 1.0f) {
                         // Zona densa de humo/calor frente y alrededor de Laboratorio A (X=5.0, Z=2.2)
                         float distFire = glm::length(glm::vec2(ag.avatar.position.x - 5.0f, ag.avatar.position.z - 2.2f));
                         if (distFire < 7.5f) {
@@ -462,7 +525,7 @@ void EmergencySimulation::stepFixed(float dt, const NavigationGraph& nav, const 
                             speedFactor *= (1.0f - 0.52f * plumeT);
                             // Desvio lateral hacia el lado Norte del pasillo (alejandose de la puerta Sur en llamas)
                             if (!inStairSegment && std::abs(ag.avatar.position.z) < 1.35f &&
-                                ag.avatar.position.x > 1.5f && ag.avatar.position.x < 8.5f) {
+                                std::abs(ag.avatar.position.x - fireFocus.x) < 3.5f) {
                                 dirXZ.y -= 0.42f * plumeT;
                             }
                         }
@@ -698,11 +761,16 @@ bool EmergencySimulation::exportMetricsCSV(const std::string& path) const {
     if (!parent.empty()) std::filesystem::create_directories(parent, ec);
     std::ofstream f(path);
     if (!f.is_open()) return false;
-    f << "agent,fsm_state,evacuated,trapped,distance_m,evac_time_s,collisions,wait_time_s\n";
+    f << "agent,fsm_state,evacuated,trapped,distance_m,evac_time_s,collisions,wait_time_s,planned_routes\n";
     for (const auto& ag : agents) {
         f << ag.avatar.name << "," << (int)ag.fsmState << "," << ag.evacuated << ","
           << ag.trapped << "," << ag.distanceTraveled << "," << ag.evacuationTime << ","
-          << ag.collisionCount << "," << ag.waitTimeSec << "\n";
+          << ag.collisionCount << "," << ag.waitTimeSec << ",\"";
+        for (size_t i = 0; i < ag.routeHistory.size(); ++i) {
+            if (i) f << " | ";
+            f << ag.routeHistory[i];
+        }
+        f << "\"\n";
     }
     return true;
 }
@@ -725,6 +793,11 @@ std::string EmergencySimulation::buildSceneStateJSON(const NavigationGraph& nav)
             ss << "\"" << n.label << "\"";
             first = false;
         }
+    }
+    ss << "],\"available_nodes\":[";
+    for (size_t i = 0; i < nav.nodes.size(); ++i) {
+        if (i != 0) ss << ",";
+        ss << "\"" << nav.nodes[i].label << "\"";
     }
     ss << "]}";
     return ss.str();

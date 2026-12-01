@@ -5,10 +5,17 @@
 #include <iostream>
 #include <algorithm>
 #include <cctype>
+#include <thread>
+#include <cmath>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <mmsystem.h>
 #endif
 
 using json = nlohmann::json;
@@ -21,7 +28,7 @@ std::string VoiceBridge::httpPostLocal(const std::string& endpoint, const std::s
     SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (sock == INVALID_SOCKET) { WSACleanup(); return ""; }
 
-    DWORD timeout = 8000;
+    DWORD timeout = 27000;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout));
 
@@ -33,7 +40,6 @@ std::string VoiceBridge::httpPostLocal(const std::string& endpoint, const std::s
     if (connect(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
         closesocket(sock);
         WSACleanup();
-        serviceOnline = false;
         return "";
     }
 
@@ -46,19 +52,24 @@ std::string VoiceBridge::httpPostLocal(const std::string& endpoint, const std::s
         << jsonBody;
 
     std::string reqStr = req.str();
-    send(sock, reqStr.c_str(), (int)reqStr.size(), 0);
+    size_t sent = 0;
+    while (sent < reqStr.size()) {
+        int n = send(sock, reqStr.data() + sent, int(reqStr.size() - sent), 0);
+        if (n <= 0) { closesocket(sock); WSACleanup(); return ""; }
+        sent += size_t(n);
+    }
 
     std::string resp;
     char buf[4096];
     int n = 0;
     while ((n = recv(sock, buf, sizeof(buf) - 1, 0)) > 0) {
         buf[n] = '\0';
-        resp += buf;
+        resp.append(buf, size_t(n));
+        if (resp.size() > 6 * 1024 * 1024) { closesocket(sock); WSACleanup(); return ""; }
     }
 
     closesocket(sock);
     WSACleanup();
-    serviceOnline = true;
 
     auto pos = resp.find("\r\n\r\n");
     return (pos != std::string::npos) ? resp.substr(pos + 4) : "";
@@ -67,63 +78,156 @@ std::string VoiceBridge::httpPostLocal(const std::string& endpoint, const std::s
 #endif
 }
 
-void VoiceBridge::triggerVoiceTurn(EmergencySimulation& sim, NavigationGraph& nav, Scene& scene, int targetCharacter) {
-    auto t0 = std::chrono::steady_clock::now();
-    std::string stateJson = sim.buildSceneStateJSON(nav);
-    std::string raw = httpPostLocal("/voice_turn", stateJson);
-    if (raw.empty()) {
-        lastStatus = "Servicio Python no disponible. Continuando en modo offline seguro.";
-        return;
+VoiceBridge::~VoiceBridge() { stopAudio(); }
+
+void VoiceBridge::stopAudio() {
+#ifdef _WIN32
+    if (!wavBytes.empty()) PlaySoundA(nullptr, nullptr, 0);
+#endif
+    wavBytes.clear();
+}
+
+void VoiceBridge::beginRequest(const std::string& endpoint, const std::string& body) {
+    discard = false;
+    requestStart = std::chrono::steady_clock::now();
+    std::packaged_task<std::string()> task([endpoint, body] { return httpPostLocal(endpoint, body); });
+    request = task.get_future();
+    std::thread(std::move(task)).detach();
+}
+
+void VoiceBridge::cancel(EmergencySimulation& sim) {
+    if (busy()) discard = true;
+    stopAudio();
+    for (auto& ag : sim.agents) ag.avatar.setVisemeTimeline({}, ag.avatar.lastSpokenText);
+    lastStatus = "Turno cancelado. No se aplicara una transcripcion pendiente.";
+    audioStatus.clear();
+}
+
+void VoiceBridge::requestSpeech(const std::string& text, int target) {
+    if (busy() || text.empty()) return;
+    stopAudio();
+    targetIndex = target;
+    awaitingSpeech = true;
+    speechText = text;
+    audioStatus = "Preparando respuesta audible...";
+    beginRequest("/speak", json{{"text", text}}.dump());
+}
+
+void VoiceBridge::repeatLastResponse(int targetCharacter) {
+    if (hasLastResponse()) requestSpeech(speechText, targetCharacter == 2 ? 0 : targetCharacter);
+}
+
+void VoiceBridge::triggerVoiceTurn(EmergencySimulation& sim, NavigationGraph& nav, Scene&,
+                                   int targetCharacter, const std::string& typed) {
+    if (busy() || sim.agents.empty()) return;
+    stopAudio();
+    for (auto& ag : sim.agents) ag.avatar.setVisemeTimeline({}, ag.avatar.lastSpokenText);
+    targetIndex = targetCharacter;
+    targetName = targetIndex == 2 ? "" : sim.agents.at(targetIndex).avatar.name;
+    awaitingSpeech = false;
+    lastTranscript.clear();
+    audioStatus.clear();
+    lastStatus = typed.empty() ? "Escuchando. La simulacion sigue activa." : "Interpretando texto...";
+    auto payload = json::parse(sim.buildSceneStateJSON(nav));
+    payload["target_avatar"] = targetName.empty() ? "Todos" : targetName;
+    if (targetIndex != 2) {
+        const auto& p = sim.agents[targetIndex].avatar.position;
+        payload["avatar_pos"] = {p.x, p.y, p.z};
     }
+    if (!typed.empty()) payload["text"] = typed;
+    beginRequest(typed.empty() ? "/voice_turn" : "/interpret", payload.dump());
+}
 
+void VoiceBridge::poll(EmergencySimulation& sim, NavigationGraph& nav, Scene& scene) {
+    if (!busy() || request.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
     try {
-        auto j = json::parse(raw);
-        std::string transcript = j.value("transcript", "");
-        bool simulated         = j.value("simulated", false);
-        if (simulated && transcript.rfind("[SIMULADO]", 0) != 0) {
-            transcript = "[SIMULADO] " + transcript;
+        auto raw = request.get();
+        if (discard) return;
+        if (raw.empty()) {
+            if (awaitingSpeech) audioStatus = "Sintesis no disponible. La respuesta queda en texto.";
+            else lastStatus = "Servicio de voz no disponible. Usa los controles locales.";
+            return;
         }
-
-        std::vector<std::pair<std::string, std::string>> actions;
-        if (j.contains("actions") && j["actions"].is_array() && !j["actions"].empty()) {
-            for (const auto& item : j["actions"]) {
-                actions.emplace_back(
-                    item.value("intent", "desconocido"),
-                    item.value("parameter", "")
-                );
+        const auto j = json::parse(raw);
+        if (awaitingSpeech) {
+            const std::string hex = j.value("audio", "");
+            if (hex.size() < 88 || hex.size() % 2 || hex.size() > 5 * 1024 * 1024 ||
+                hex.substr(0, 8) != "52494646" || hex.substr(16, 8) != "57415645") {
+                audioStatus = "No hay audio WAV valido. La respuesta queda en texto.";
+                return;
             }
-        } else {
-            actions.emplace_back(
-                j.value("intent", "desconocido"),
-                j.value("parameter", "")
-            );
+            auto digit = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            std::string bytes(hex.size() / 2, '\0');
+            for (size_t i = 0; i < bytes.size(); ++i) {
+                int hi = digit(hex[i * 2]), lo = digit(hex[i * 2 + 1]);
+                if (hi < 0 || lo < 0) throw std::runtime_error("Audio mal formado");
+                bytes[i] = static_cast<char>(hi * 16 + lo);
+            }
+            std::vector<VisemeCue> cues;
+            for (const auto& item : j.at("visemes")) {
+                int id = item.at("viseme").get<int>();
+                float start = item.at("start").get<float>(), end = item.at("end").get<float>();
+                if (id >= 0 && id <= 7 && std::isfinite(start) && std::isfinite(end) && start >= 0 && end > start)
+                    cues.push_back({id, start, end});
+            }
+#ifdef _WIN32
+            wavBytes = std::move(bytes);
+            if (!PlaySoundA(wavBytes.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT)) {
+                wavBytes.clear();
+                audioStatus = "El dispositivo de audio no acepto la reproduccion.";
+                return;
+            }
+            audioStatus = cues.empty() ? "Audio listo (sin marcas de visemas)." :
+                          "Audio y visemas reproducidos con el mismo reloj.";
+            if (targetIndex >= 0 && targetIndex < int(sim.agents.size()))
+                sim.agents[targetIndex].avatar.setVisemeTimeline(cues, speechText, true);
+#endif
+            return;
         }
 
-        std::string combinedReply;
-        for (size_t k = 0; k < actions.size(); ++k) {
-            bool isLast = (k + 1 == actions.size());
-            executeValidatedCommand(
-                transcript,
-                actions[k].first,
-                actions[k].second,
-                sim, nav, scene,
-                isLast,
-                targetCharacter
-            );
-            if (!combinedReply.empty()) combinedReply += " | ";
-            combinedReply += lastStatus;
+        lastTranscript = j.value("transcript", "");
+        if (j.value("simulated", false) || lastTranscript.empty()) {
+            lastStatus = "No se ejecuto ninguna accion. STT: " +
+                         j.value("stt_status", std::string("sin_transcripcion")) + ".";
+            return;
         }
-        if (simulated && combinedReply.rfind("[SIMULADO]", 0) != 0) {
-            combinedReply = "[SIMULADO] " + combinedReply;
+        if (targetIndex != 2 && (targetIndex < 0 || targetIndex >= int(sim.agents.size()) ||
+            sim.agents[targetIndex].avatar.name != targetName)) {
+            lastStatus = "Cambio el avatar activo del turno. Repite la orden.";
+            return;
         }
-        lastStatus = combinedReply;
-
-        auto t1 = std::chrono::steady_clock::now();
-        if (!history.empty()) {
-            history.back().latencyMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
+        const auto& actions = j.at("actions");
+        if (!actions.is_array() || actions.empty() || actions.size() > 8)
+            throw std::runtime_error("Lista de acciones invalida");
+        std::vector<std::pair<std::string, std::string>> checked;
+        for (const auto& item : actions) {
+            if (!item.is_object()) throw std::runtime_error("Accion invalida");
+            auto action = item.at("intent").get<std::string>();
+            auto parameter = item.at("parameter").get<std::string>();
+            if (action.size() > 40 || parameter.size() > 100) throw std::runtime_error("Accion demasiado larga");
+            checked.emplace_back(action, parameter);
         }
-    } catch (...) {
-        lastStatus = "Error interpretando JSON del servicio STT/NLU.";
+        std::string reply;
+        auto started = requestStart;
+        for (const auto& action : checked) {
+            executeValidatedCommand(lastTranscript, action.first, action.second, sim, nav, scene, false, targetIndex);
+            history.back().latencyMs = std::chrono::duration<float, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+            if (!reply.empty()) reply += " ";
+            reply += lastStatus;
+        }
+        lastStatus = reply + " [Interpretacion: " + j.value("interpreter", "reglas") + "]";
+        if (j.contains("post_capture_ms") && j["post_capture_ms"].is_number())
+            lastStatus += " [Servidor STT/NLU tras la captura: " +
+                          std::to_string(int(j["post_capture_ms"].get<float>())) + " ms]";
+        requestSpeech(reply, targetIndex == 2 ? 0 : targetIndex);
+    } catch (const std::exception&) {
+        if (awaitingSpeech) audioStatus = "Respuesta de audio invalida.";
+        else lastStatus = "Respuesta de voz invalida. Usa los controles locales.";
     }
 }
 
@@ -273,52 +377,48 @@ void VoiceBridge::executeValidatedCommand(
         auto p = sim.agents[farIdx].avatar.position;
         reply = "Agente en mayor riesgo localizado: " + sim.agents[farIdx].avatar.name + " en posicion (" + std::to_string((int)p.x) + ", " + std::to_string((int)p.z) + ").";
     } else if (intent == "evacuar") {
-        std::string pLow = param;
-        std::transform(pLow.begin(), pLow.end(), pLow.begin(),
+        std::string normalized = transcript;
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(),
                        [](unsigned char c) { return (char)std::tolower(c); });
-        if (pLow.find("mampara") != std::string::npos ||
-            pLow.find("escalera") != std::string::npos ||
-            pLow.find("acceso") != std::string::npos) {
-            sim.reset(nav, scene);
-            sim.scenario = EmergencyScenario::FIRE;
-            sim.smokeDensity = 0.14f;
-            sim.blackout = true;
-            sim.emergencyLights = true;
-            nav.setNodeHazardPenaltyByLabel("Pasillo_LabC", 18.0f);
-            sim.applyDynamicBlock("Mampara_Vidrio_Salida", nav, scene, true);
-            int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
-            reply = "Incendio simulado en Acceso Principal (Mampara de Vidrio / Escalera 01). "
-                  + sim.compareRoutesReport(nav, cur)
-                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
-        } else if (pLow.find("pasillo") != std::string::npos) {
-            sim.reset(nav, scene);
-            sim.scenario = EmergencyScenario::FIRE;
-            sim.smokeDensity = 0.14f;
-            sim.blackout = true;
-            sim.emergencyLights = true;
-            sim.applyDynamicBlock(param, nav, scene, true);
-            int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
-            reply = "Incendio simulado en " + param + ". Evacuacion iniciada hacia la Mampara de Vidrio (Salida Unica). "
-                  + sim.compareRoutesReport(nav, cur)
-                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+        bool fire = normalized.find("incendio") != std::string::npos ||
+                    normalized.find("fuego") != std::string::npos || normalized.find("llamas") != std::string::npos;
+        if (normalized.find("sin incendio") != std::string::npos ||
+            normalized.find("sin fuego") != std::string::npos) fire = false;
+        const int node = param.empty() ? -1 : nav.findNodeByLabel(param);
+        if (fire && !sim.triggerFireAt(node, nav, scene)) {
+            valid = false;
+            reply = "Indica un nodo valido donde iniciar el incendio.";
         } else {
-            sim.triggerScenario(EmergencyScenario::FIRE, nav, scene);
+            if (!fire) sim.commandEvacuateAll(nav);
             int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
-            reply = "Incendio simulado en Laboratorio A (3er piso). Evacuacion iniciada hacia la Mampara de Vidrio (Salida Unica). "
-                  + sim.compareRoutesReport(nav, cur)
-                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+            reply = fire ? ("Incendio simulado en " + nav.nodes[node].label + ". ") : "Evacuacion iniciada. ";
+            reply += sim.compareRoutesReport(nav, cur);
+            reply += " Agentes sin ruta al iniciar la orden: " + std::to_string(sim.metrics.trappedCount) + ".";
         }
-    } else if (intent == "bloquear_ruta") {
-        std::string lbl = param.empty() ? "Pasillo_Centro" : param;
+    } else if (intent == "bloquear_ruta" && (param == "Pasillo_Centro" || param == "Mampara_Vidrio_Salida" ||
+               param == "Escalera_01_Piso3" || param == "Puerta_Este_LabA" || param == "Puerta_Oeste_LabA")) {
+        const std::string& lbl = param;
         sim.applyDynamicBlock(lbl, nav, scene, true);
         int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
         reply = "Ruta " + lbl + " bloqueada dinamicamente. Agentes reubicados fuera del obstaculo y rutas A estrella recalculadas hacia la Mampara de Vidrio (Salida Unica). "
               + sim.compareRoutesReport(nav, cur)
               + ". Atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
     } else if (intent == "activar_luces") {
-        sim.blackout = true;
-        sim.emergencyLights = true;
-        reply = "Luces principales apagadas y luces de emergencia activadas. Visibilidad ambiental reducida de 28% a 5% con iluminacion focal de respaldo.";
+        std::string normalized = transcript;
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        if (normalized.find("activa las luces principales") != std::string::npos ||
+            normalized.find("enciende las luces principales") != std::string::npos) {
+            sim.blackout = false;
+            reply = "Se restauro la iluminacion principal.";
+        } else {
+            if (normalized.find("apaga") != std::string::npos || normalized.find("apagon") != std::string::npos)
+                sim.blackout = true;
+            sim.emergencyLights = true;
+            reply = sim.blackout ? "Luces principales apagadas y luces de emergencia activadas."
+                                 : "Luces de emergencia activadas; la iluminacion principal sigue activa.";
+        }
+        reply += " No se ha medido una distancia de visibilidad.";
     } else if (intent == "consultar_estado") {
         auto p = sim.agents[leadIdx].avatar.position;
         reply = "[" + actorLabel + "] Posicion actual: X=" + std::to_string((int)p.x) + ", Z=" + std::to_string((int)p.z)
@@ -338,37 +438,5 @@ void VoiceBridge::executeValidatedCommand(
     history.push_back(log);
     lastStatus = reply;
 
-    std::vector<VisemeCue> cues;
-    bool audioPlayed = false;
-    if (requestTTS) {
-        json payload = {{"text", reply}};
-        std::string ttsResp = httpPostLocal("/speak", payload.dump());
-        if (!ttsResp.empty()) {
-            try {
-                auto j = json::parse(ttsResp);
-                audioPlayed = j.value("audio_played", false);
-                for (const auto& item : j["visemes"]) {
-                    cues.push_back({item["viseme"].get<int>(), item["start"].get<float>(), item["end"].get<float>()});
-                }
-            } catch (...) {}
-        }
-    }
-
-    if (cues.empty()) {
-        float t = 0.0f;
-        for (char ch : reply) {
-            char c = (char)tolower(ch);
-            int v = 0;
-            if (c == 'a') v = 1;
-            else if (c == 'e') v = 2;
-            else if (c == 'i') v = 3;
-            else if (c == 'o') v = 4;
-            else if (c == 'u' || c == 'm' || c == 'p' || c == 'b') v = 5;
-            if (v > 0) cues.push_back({v, t, t + 0.085f});
-            t += 0.065f;
-        }
-    }
-    if (!sim.agents.empty()) {
-        sim.agents[leadIdx].avatar.setVisemeTimeline(cues, reply, audioPlayed);
-    }
+    if (requestTTS) requestSpeech(reply, leadIdx);
 }

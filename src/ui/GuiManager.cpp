@@ -12,6 +12,8 @@ void GuiManager::renderPanels(
     DebugVisualFlags& flags,
     int vpW, int vpH)
 {
+    static char typedOrder[512]{};
+    static int selectedFireNode = 14;
     const char* charNames[] = {"Avatar 1 (Dylan)", "Avatar 2 (Lab A)", "Todos"};
     const char* camNames[] = {
         "Libre (WASD) [Tecla 1]",
@@ -45,6 +47,11 @@ void GuiManager::renderPanels(
         ImGui::Checkbox("Visualizar Frustum", &flags.showFrustum);
         ImGui::SameLine();
         ImGui::Checkbox("Normales", &flags.showNormals);
+        ImGui::Checkbox("Tangentes UV del objeto seleccionado", &flags.showTangents);
+        if (flags.showFrustum) {
+            ImGui::Checkbox("Congelar frustum para verlo desde otra camara", &flags.freezeFrustum);
+            ImGui::TextDisabled("Frustum: cercano verde / lejano rojo.");
+        } else flags.freezeFrustum = false;
         ImGui::Checkbox("Grafo A*", &flags.showNavGraph);
     }
 
@@ -64,6 +71,15 @@ void GuiManager::renderPanels(
         ImGui::SameLine();
         if (ImGui::Button("Congestion")) sim.triggerScenario(EmergencyScenario::CONGESTION, nav, scene);
 
+        if (selectedFireNode >= 0 && selectedFireNode < int(nav.nodes.size())) {
+            if (ImGui::BeginCombo("Ubicacion del incendio", nav.nodes[selectedFireNode].label.c_str())) {
+                for (const auto& node : nav.nodes)
+                    if (ImGui::Selectable(node.label.c_str(), node.id == selectedFireNode)) selectedFireNode = node.id;
+                ImGui::EndCombo();
+            }
+            if (ImGui::Button("Iniciar incendio en ubicacion elegida"))
+                sim.triggerFireAt(selectedFireNode, nav, scene);
+        }
         if (ImGui::Button("Bloquear Mampara / Escalera 01")) {
             sim.applyDynamicBlock("Mampara_Vidrio_Salida", nav, scene, true);
         }
@@ -71,6 +87,13 @@ void GuiManager::renderPanels(
         if (ImGui::Button("Bloquear Pasillo Centro")) {
             sim.applyDynamicBlock("Pasillo_Centro", nav, scene, true);
         }
+        if (ImGui::Button("Bloquear puerta este del Lab A"))
+            sim.applyDynamicBlock("Puerta_Este_LabA", nav, scene, true);
+        ImGui::SameLine();
+        if (ImGui::Button("Bloquear puerta oeste del Lab A"))
+            sim.applyDynamicBlock("Puerta_Oeste_LabA", nav, scene, true);
+        int labA = nav.findNodeByLabel("Laboratorio_A");
+        ImGui::TextWrapped("%s", sim.compareRoutesReport(nav, labA).c_str());
         if (ImGui::Button("Exportar CSV")) {
             sim.exportMetricsCSV("exports/metrics_export.csv");
         }
@@ -79,7 +102,7 @@ void GuiManager::renderPanels(
     }
 
     if (ImGui::CollapsingHeader("4. Avatar y Sincronizacion Labial", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto& av = sim.agents[0].avatar;
+        auto& av = sim.agents[flags.activeCharacterTarget == 1 && sim.agents.size() > 1 ? 1 : 0].avatar;
         ImGui::Checkbox("Mostrar Esqueleto 23 Articulaciones / Malla Escaneada", &flags.showAvatarSkeleton);
         std::string vistaLabel = (scene.customOBJ.loaded && !flags.showAvatarSkeleton)
             ? ("Malla Escaneada (" + scene.customOBJ.sourcePath + ")")
@@ -100,20 +123,19 @@ void GuiManager::renderPanels(
         }
         ImGui::Text("Articulaciones activas: %d (>= 20)", (int)av.skeleton.size());
         ImGui::Checkbox("Sincronizacion Labial (Comparar Con/Sin)", &av.lipSyncEnabled);
-        if (av.isSpeaking && av.hasRealTTSAudio) {
-            ImGui::Text("Visema actual: %d (idx %d) | Peso: %.2f | Desfase real: %.2f ms (Audio TTS)",
-                av.currentViseme, av.activeVisemeIndex, av.currentVisemeWeight, av.observedDesyncMs);
-        } else {
-            ImGui::Text("Visema actual: %d | Peso: %.2f | Desfase: N/A (0.0 ms - Modo texto)",
-                av.currentViseme, av.currentVisemeWeight);
+        ImGui::Text("Visema: %d | Peso: %.2f | Tiempo de audio: %.2f s",
+            av.currentViseme, av.currentVisemeWeight, av.speechTimer);
+        ImGui::Checkbox("Rig y labios en malla OBJ (experimental)", &flags.scanRig);
+        ImGui::Checkbox("Control manual de una articulacion", &av.manualPose);
+        if (av.manualPose) {
+            ImGui::SliderInt("Articulacion", &av.manualJoint, 0, int(av.skeleton.size()) - 1);
+            ImGui::TextUnformatted(av.skeleton[av.manualJoint].name.c_str());
+            ImGui::SliderFloat3("Rotacion manual", glm::value_ptr(av.manualRotation), -45.0f, 45.0f);
         }
-        if (ImGui::Button("Repetir Ultima Respuesta") && !av.lastSpokenText.empty()) {
-            av.speechTimer = 0.0f;
-            av.activeVisemeIndex = -1;
-            av.isSpeaking = true;
-            av.hasRealTTSAudio = false;
-            av.observedDesyncMs = 0.0f;
-        }
+        ImGui::TextDisabled("Visemas: vista esqueletica o rig OBJ experimental.");
+        ImGui::BeginDisabled(voice.busy() || !voice.hasLastResponse());
+        if (ImGui::Button("Repetir audio y visemas")) voice.repeatLastResponse(flags.activeCharacterTarget);
+        ImGui::EndDisabled();
     }
     ImGui::End();
 
@@ -134,9 +156,15 @@ void GuiManager::renderPanels(
     if (selObj) {
         ImGui::Separator();
         ImGui::Text("Gizmo sobre: %s", selObj->name.c_str());
-        ImGui::DragFloat3("Traslacion (T)", glm::value_ptr(selObj->position), 0.1f);
-        ImGui::DragFloat3("Rotacion (R deg)", glm::value_ptr(selObj->rotationDeg), 1.0f);
-        ImGui::DragFloat3("Escala (S)", glm::value_ptr(selObj->scale), 0.05f, 0.05f, 20.0f);
+        int operation = int(inspector.gizmoMode);
+        const char* ops[] = {"Traslacion", "Rotacion", "Escala"};
+        if (ImGui::Combo("Operacion del gizmo", &operation, ops, 3)) inspector.gizmoMode = GizmoMode(operation);
+        if (operation == 0)
+            ImGui::DragFloat3("Traslacion (T)", glm::value_ptr(selObj->position), 0.1f);
+        else if (operation == 1)
+            ImGui::DragFloat3("Rotacion (R deg)", glm::value_ptr(selObj->rotationDeg), 1.0f);
+        else
+            ImGui::DragFloat3("Escala (S)", glm::value_ptr(selObj->scale), 0.05f, 0.05f, 20.0f);
 
         ImGui::Separator();
         ImGui::DragFloat3("Vertice p_local", glm::value_ptr(flags.inspectLocalVertex), 0.05f);
@@ -149,18 +177,46 @@ void GuiManager::renderPanels(
         ImGui::Text("p_mundo  : (%.2f, %.2f, %.2f, %.2f)", tr.pWorld.x, tr.pWorld.y, tr.pWorld.z, tr.pWorld.w);
         ImGui::Text("p_vista  : (%.2f, %.2f, %.2f, %.2f)", tr.pView.x, tr.pView.y, tr.pView.z, tr.pView.w);
         ImGui::Text("p_clip   : (%.2f, %.2f, %.2f, %.2f)", tr.pClip.x, tr.pClip.y, tr.pClip.z, tr.pClip.w);
-        ImGui::Text("p_ndc    : (%.3f, %.3f, %.3f)", tr.pNDC.x, tr.pNDC.y, tr.pNDC.z);
-        ImGui::Text("p_ventana: (%.1f px, %.1f px, z=%.3f)", tr.pWindow.x, tr.pWindow.y, tr.pWindow.z);
+        if (tr.hasPerspectiveDivision) {
+            ImGui::Text("p_ndc    : (%.3f, %.3f, %.3f)", tr.pNDC.x, tr.pNDC.y, tr.pNDC.z);
+            ImGui::Text("p_ventana: (%.1f px, %.1f px, z=%.3f)", tr.pWindow.x, tr.pWindow.y, tr.pWindow.z);
+        } else {
+            ImGui::TextUnformatted("NDC y ventana no definidos: w_clip aproximadamente cero.");
+        }
+        if (ImGui::TreeNode("Matrices M, V, P y viewport")) {
+            auto showMatrix = [](const char* label, const glm::mat4& m) {
+                ImGui::TextUnformatted(label);
+                for (int row = 0; row < 4; ++row)
+                    ImGui::Text("%10.4f %10.4f %10.4f %10.4f", m[0][row], m[1][row], m[2][row], m[3][row]);
+            };
+            showMatrix("M: local -> mundo", tr.M);
+            showMatrix("V: mundo -> vista", tr.V);
+            showMatrix("P: vista -> clip", tr.P);
+            glm::mat4 viewport(1.0f);
+            viewport[0][0] = vpW * 0.5f;
+            viewport[1][1] = -vpH * 0.5f;
+            viewport[2][2] = 0.5f;
+            viewport[3] = glm::vec4(vpW * 0.5f, vpH * 0.5f, 0.5f, 1.0f);
+            showMatrix("Viewport: NDC -> ventana (origen arriba)", viewport);
+            ImGui::TreePop();
+        }
         ImGui::Text("Estado Clipping: %s", tr.isClipped ? "RECORTADO (FUERA)" : "VISIBLE (DENTRO)");
     }
     ImGui::End();
 
     ImGui::Begin("Comunicacion Usuario-Avatar (STT/IA/TTS)");
     ImGui::Combo("Personaje activo##comm", &flags.activeCharacterTarget, charNames, 3);
-    if (ImGui::Button("Hablar por Microfono (Python STT/IA/TTS)")) {
+    ImGui::BeginDisabled(voice.busy());
+    if (ImGui::Button("Hablar (audio enviado a Google STT)"))
         voice.triggerVoiceTurn(sim, nav, scene, flags.activeCharacterTarget);
-    }
+    ImGui::InputText("Probar orden escrita", typedOrder, sizeof(typedOrder));
+    if (ImGui::Button("Interpretar texto") && typedOrder[0] != 0)
+        voice.triggerVoiceTurn(sim, nav, scene, flags.activeCharacterTarget, typedOrder);
+    ImGui::EndDisabled();
+    if (ImGui::Button("Ignorar turno / detener audio")) voice.cancel(sim);
+    if (!voice.lastTranscript.empty()) ImGui::TextWrapped("Transcripcion: %s", voice.lastTranscript.c_str());
     ImGui::TextWrapped("Estado: %s", voice.lastStatus.c_str());
+    if (!voice.audioStatus.empty()) ImGui::TextWrapped("%s", voice.audioStatus.c_str());
     ImGui::Separator();
     ImGui::Text("Comandos de Prueba Obligatorios (Modo Offline / Respaldo):");
 

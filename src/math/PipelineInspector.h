@@ -13,6 +13,7 @@ struct VertexPipelineTrace {
     glm::vec3 pNDC{0.0f};
     glm::vec3 pWindow{0.0f};
     bool isClipped = false;
+    bool hasPerspectiveDivision = false;
 
     glm::mat4 M{1.0f};
     glm::mat4 V{1.0f};

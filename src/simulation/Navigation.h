@@ -25,7 +25,8 @@ public:
     void setNodeHazardPenaltyByLabel(const std::string& label, float penalty);
     void clearHazardPenalties();
 
-    std::vector<int> computePathAStar(int startId, int goalId) const;
+    std::vector<int> computePathAStar(int startId, int goalId, int skipA = -1, int skipB = -1) const;
+    std::vector<int> computeAlternativePath(const std::vector<int>& primary) const;
     float computePathDistance(const std::vector<int>& path) const;
 
     void renderGraph(const Shader& lineShader, unsigned int lineVAO, unsigned int lineVBO, const std::vector<int>& highlightPath) const;

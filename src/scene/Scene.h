@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "../renderer/Shader.h"
+#include "../animation/ScanRig.h"
 
 struct AABB {
     glm::vec3 minB;
@@ -48,6 +49,10 @@ struct LoadedOBJMesh {
     bool facesX = false; // true si el rostro apunta a +X (hombros en Z), false si apunta a +Z (hombros en X)
     float walkPhase = 0.0f;
     float walkAmp = 0.0f;
+    bool useRig = false;
+    int viseme = 0;
+    float visemeWeight = 0.0f;
+    std::array<glm::mat4, ScanRig::count> bones{};
     std::string sourcePath;
     glm::vec3 position{0.0f, 0.0f, 0.0f};
     glm::vec3 scale{1.0f};
@@ -73,6 +78,7 @@ public:
     unsigned int texPlacaPromo[4] = {0, 0, 0, 0};
     std::vector<glm::vec3> unitCubeVertices;
     std::vector<glm::vec3> unitCubeNormals;
+    std::vector<glm::vec2> unitCubeUVs;
 
     void init();
     unsigned int loadTexture2D(const std::string& path);
@@ -88,6 +94,7 @@ public:
     void render(const Shader& shader, int selectedId = -1) const;
     void renderDepth(const Shader& depthShader) const;
     void renderDebugNormals(const Shader& lineShader, unsigned int lineVAO, unsigned int lineVBO) const;
+    void renderDebugTangents(const Shader& lineShader, unsigned int lineVAO, unsigned int lineVBO, int selectedId) const;
 
     bool checkCollision(const AABB& box, int ignoreId = -1) const;
     float sampleFloorHeight(float x, float z, float refY) const;

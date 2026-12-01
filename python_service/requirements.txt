@@ -1,5 +1,3 @@
-# Dependencias del microservicio STT/NLU/TTS (python_service/server.py)
 SpeechRecognition>=3.10.4
-pyttsx3>=2.90
 python-dotenv>=1.0.1
 PyAudio>=0.2.14

@@ -106,13 +106,76 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) != "--self-test") continue;
+        int failures = 0;
+        auto check = [&](bool ok, const char* label) {
+            std::cout << (ok ? "[OK] " : "[ERROR] ") << label << std::endl;
+            if (!ok) ++failures;
+        };
+        NavigationGraph testNav;
+        testNav.initDefaultGraph();
+        Scene testScene;
+        testScene.buildRealEnvironment();
+        EmergencySimulation testSim;
+        testSim.init(testNav);
+        const int lab = testNav.findNodeByLabel("Laboratorio_A");
+        const int exit = testNav.findNodeByLabel("Salida_Principal_Piso1");
+        const int east = testNav.findNodeByLabel("Puerta_Este_LabA");
+        const int west = testNav.findNodeByLabel("Puerta_Oeste_LabA");
+        const auto contains = [](const std::vector<int>& path, int node) {
+            return std::find(path.begin(), path.end(), node) != path.end();
+        };
+        auto primary = testNav.computePathAStar(lab, exit);
+        auto secondary = testNav.computeAlternativePath(primary);
+        check(contains(primary, east) && contains(secondary, west), "Dos rutas calculadas desde el Lab A");
+        testSim.applyDynamicBlock("Puerta_Este_LabA", testNav, testScene, true);
+        check(contains(testNav.computePathAStar(lab, exit), west), "Recalculo por la puerta oeste");
+        for (int j = 0; j < 3600 && !testSim.agents[1].evacuated; ++j)
+            testSim.stepFixed(1.0f / 60.0f, testNav, testScene);
+        check(testSim.agents[1].evacuated, "El avatar del Lab A recorre la ruta oeste y evacua");
+        testSim.applyDynamicBlock("Puerta_Oeste_LabA", testNav, testScene, true);
+        check(testNav.computePathAStar(lab, exit).empty(), "Ambas puertas bloqueadas: sin ruta desde el Lab A");
+        testSim.reset(testNav, testScene);
+        testSim.applyDynamicBlock("Mampara_Vidrio_Salida", testNav, testScene, true);
+        check(testNav.computePathAStar(lab, exit).empty(), "Mampara bloqueada: no se inventa una salida");
+        const int center = testNav.findNodeByLabel("Pasillo_Centro");
+        check(testSim.triggerFireAt(center, testNav, testScene) && testNav.nodes[center].blocked &&
+              glm::distance(testSim.fireFocus, testNav.nodes[center].position) < 0.001f,
+              "Foco de incendio parametrizable y bloqueado");
+        PipelineInspector testInspector;
+        glm::mat4 id(1.0f);
+        auto projection = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 20.0f);
+        auto front = testInspector.evaluateVertex({0, 0, -3}, id, id, projection, 640, 480);
+        auto back = testInspector.evaluateVertex({0, 0, 3}, id, id, projection, 640, 480);
+        check(!front.isClipped && front.pWindow.x == 320.0f && front.pWindow.y == 240.0f,
+              "Punto visible proyectado al centro");
+        check(back.isClipped, "Punto detras de la camara recortado");
+        const auto bind = ScanRig::bind(false);
+        auto weights = ScanRig::weights({0.25f, 1.3f, 0.0f}, false, bind);
+        float sumWeights = 0;
+        for (float w : weights.weights) sumWeights += w;
+        const auto neutral = ScanRig::palette(false, {});
+        std::vector<glm::vec3> rotations(ScanRig::count, glm::vec3(0.0f));
+        rotations[14].x = 30.0f;
+        const auto animated = ScanRig::palette(false, rotations);
+        const glm::vec4 sample(bind[16], 1.0f);
+        check(std::abs(sumWeights - 1.0f) < 0.0001f &&
+              glm::distance(neutral[16] * sample, sample) < 0.0001f &&
+              glm::distance(animated[16] * sample, sample) > 0.02f,
+              "Rig OBJ: pesos normalizados, bind neutro y jerarquia funcional");
+        return failures == 0 ? 0 : 1;
+    }
+
     // Modo batch headless: --export-all-scenarios (no altera el modo interactivo normal)
     bool exportAllScenarios = false;
+    bool smokeRender = false;
+    std::filesystem::path metricsOut = "metrics";
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--export-all-scenarios") {
-            exportAllScenarios = true;
-            break;
-        }
+        const std::string arg = argv[i];
+        if (arg == "--export-all-scenarios") exportAllScenarios = true;
+        if (arg == "--smoke-render") smokeRender = true;
+        if (arg.rfind("--metrics-dir=", 0) == 0 && arg.size() > 14) metricsOut = arg.substr(14);
     }
     if (exportAllScenarios) {
         std::cout << "=== [Batch] Exportacion automatica de metricas de los 4 escenarios ===" << std::endl;
@@ -131,10 +194,10 @@ int main(int argc, char** argv) {
             const char* csvPath;
         };
         const ScenarioSpec specs[4] = {
-            {"Normal",     EmergencyScenario::NORMAL,     "metrics/metricas_normal.csv"},
-            {"Incendio",   EmergencyScenario::FIRE,       "metrics/metricas_incendio.csv"},
-            {"Sismo",      EmergencyScenario::EARTHQUAKE, "metrics/metricas_sismo.csv"},
-            {"Congestion", EmergencyScenario::CONGESTION, "metrics/metricas_congestion.csv"}
+            {"Normal",     EmergencyScenario::NORMAL,     "metricas_normal.csv"},
+            {"Incendio",   EmergencyScenario::FIRE,       "metricas_incendio.csv"},
+            {"Sismo",      EmergencyScenario::EARTHQUAKE, "metricas_sismo.csv"},
+            {"Congestion", EmergencyScenario::CONGESTION, "metricas_congestion.csv"}
         };
 
         const float FIXED_DT = 1.0f / 60.0f;
@@ -162,10 +225,11 @@ int main(int argc, char** argv) {
                 if (allDone) break;
             }
 
-            bool ok = batchSim.exportMetricsCSV(sp.csvPath);
+            const auto out = (metricsOut / sp.csvPath).string();
+            bool ok = batchSim.exportMetricsCSV(out);
             if (!ok) allOk = false;
             std::cout << "[Batch] " << sp.name
-                      << " -> " << sp.csvPath << (ok ? " [OK]" : " [ERROR]")
+                      << " -> " << out << (ok ? " [OK]" : " [ERROR]")
                       << " | Tiempo: " << batchSim.metrics.elapsedSec << "s"
                       << " | Evacuados: " << batchSim.metrics.evacuatedCount << "/" << batchSim.metrics.totalAgents
                       << " | Atrapados: " << batchSim.metrics.trappedCount
@@ -184,6 +248,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
+    if (smokeRender) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     GLFWwindow* window = glfwCreateWindow(1366, 768, "Gemelo Digital Inteligente - CG 2026", nullptr, nullptr);
     if (!window) { glfwTerminate(); return -1; }
     glfwMakeContextCurrent(window);
@@ -206,6 +271,7 @@ int main(int argc, char** argv) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    if (smokeRender) ImGui::GetIO().IniFilename = nullptr;
     ImGui::StyleColorsDark();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -318,6 +384,9 @@ int main(int argc, char** argv) {
 
     const float FIXED_DT = 1.0f / 60.0f;
     float accumulator = 0.0f;
+    std::vector<glm::vec3> observedFrustum;
+    int smokeFrames = 0;
+    bool smokeOK = true;
     float lastTime = (float)glfwGetTime();
     float avatarWalkAmp = 0.0f;
     float avatarWalkPhase = 0.0f;
@@ -353,6 +422,7 @@ int main(int argc, char** argv) {
             gCam.processKeyboard(dir, frameDt);
         }
 
+        voice.poll(sim, nav, scene);
         while (accumulator >= FIXED_DT) {
             sim.stepFixed(FIXED_DT, nav, scene);
             accumulator -= FIXED_DT;
@@ -389,7 +459,11 @@ int main(int argc, char** argv) {
 
         if (gRightClickPending) {
             gRightClickPending = false;
-            auto hit = inspector.pickFromWindowClick((float)gClickX, (float)gClickY, vpW, vpH, V, P, scene);
+            int winW = 0, winH = 0;
+            glfwGetWindowSize(window, &winW, &winH);
+            auto hit = inspector.pickFromWindowClick(
+                float(gClickX) * vpW / std::max(1, winW),
+                float(gClickY) * vpH / std::max(1, winH), vpW, vpH, V, P, scene);
             if (hit.hit) flags.selectedObjectId = hit.objectId;
         }
 
@@ -421,6 +495,16 @@ int main(int argc, char** argv) {
             }
         };
 
+        const auto updateScanRig = [&](LoadedOBJMesh& mesh, const Avatar& avatar) {
+            mesh.useRig = flags.scanRig || smokeRender;
+            if (!mesh.useRig) return;
+            std::vector<glm::vec3> angles;
+            angles.reserve(avatar.skeleton.size());
+            for (const auto& joint : avatar.skeleton) angles.push_back(joint.localRotationDeg);
+            mesh.bones = ScanRig::palette(mesh.facesX, angles);
+            mesh.viseme = avatar.currentViseme;
+            mesh.visemeWeight = avatar.currentVisemeWeight;
+        };
         const bool hideSelfFirstPerson = (gCam.mode == CameraMode::FIRST_PERSON);
         if (!sim.agents.empty()) {
             const auto& ag0 = sim.agents[0];
@@ -431,6 +515,7 @@ int main(int argc, char** argv) {
                 scene.customOBJ.visible = !flags.showAvatarSkeleton && !(hideSelfFirstPerson && camAgentIdx == 0);
                 scene.customOBJ.walkPhase = avatarWalkPhase;
                 scene.customOBJ.walkAmp = avatarWalkAmp;
+                updateScanRig(scene.customOBJ, ag0.avatar);
             }
         }
 
@@ -444,6 +529,7 @@ int main(int argc, char** argv) {
                 scene.customOBJ2.visible = !flags.showAvatarSkeleton && !(hideSelfFirstPerson && camAgentIdx == 1);
                 scene.customOBJ2.walkPhase = avatar2WalkPhase;
                 scene.customOBJ2.walkAmp = avatar2WalkAmp;
+                updateScanRig(scene.customOBJ2, ag1.avatar);
             }
         }
 
@@ -563,13 +649,21 @@ int main(int argc, char** argv) {
         if (flags.showNormals) {
             scene.renderDebugNormals(lineShader, lineVAO, lineVBO);
         }
+        if (flags.showTangents)
+            scene.renderDebugTangents(lineShader, lineVAO, lineVBO, flags.selectedObjectId);
         if (flags.showFrustum) {
-            auto fLines = gCam.getFrustumLines(aspect);
-            lineShader.setVec3("lineColor", glm::vec3(1.0f, 0.9f, 0.1f));
+            if (!flags.freezeFrustum || observedFrustum.empty())
+                observedFrustum = gCam.getFrustumLines(aspect);
+            const auto& fLines = observedFrustum;
             glBindVertexArray(lineVAO);
             glBindBuffer(GL_ARRAY_BUFFER, lineVBO);
             glBufferData(GL_ARRAY_BUFFER, fLines.size() * sizeof(glm::vec3), fLines.data(), GL_DYNAMIC_DRAW);
-            glDrawArrays(GL_LINES, 0, (GLsizei)fLines.size());
+            lineShader.setVec3("lineColor", {0.15f, 1.0f, 0.25f});
+            glDrawArrays(GL_LINES, 0, 8);
+            lineShader.setVec3("lineColor", {1.0f, 0.2f, 0.2f});
+            glDrawArrays(GL_LINES, 8, 8);
+            lineShader.setVec3("lineColor", {1.0f, 0.9f, 0.1f});
+            glDrawArrays(GL_LINES, 16, 8);
         }
         inspector.renderGizmoAndRay(lineShader, lineVAO, lineVBO, scene, flags.selectedObjectId);
 
@@ -581,11 +675,22 @@ int main(int argc, char** argv) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         glfwSwapBuffers(window);
+        if (smokeRender) {
+            for (GLenum err = glGetError(); err != GL_NO_ERROR; err = glGetError()) {
+                std::cerr << "Error OpenGL: " << err << std::endl;
+                smokeOK = false;
+            }
+            if (++smokeFrames >= 8) glfwSetWindowShouldClose(window, true);
+        }
     }
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     glfwTerminate();
+    if (smokeRender) {
+        std::cout << (smokeOK && smokeFrames == 8 ? "[OK]" : "[ERROR]") << " Render OpenGL: " << smokeFrames << " fotogramas." << std::endl;
+        return smokeOK && smokeFrames == 8 ? 0 : 1;
+    }
     return 0;
 }

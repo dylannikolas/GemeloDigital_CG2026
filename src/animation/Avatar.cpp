@@ -59,13 +59,16 @@ void Avatar::setVisemeTimeline(const std::vector<VisemeCue>& cues, const std::st
     activeVisemeIndex = -1;
     isSpeaking = !cues.empty();
     hasRealTTSAudio = realTTSAudio && !cues.empty();
-    observedDesyncMs = 0.0f;
     audioStartWallClock = std::chrono::steady_clock::now();
 }
 
 void Avatar::update(float dt) {
     animTime += dt;
-    for (auto& j : skeleton) j.localRotationDeg = glm::vec3(0.0f);
+    std::array<glm::vec3, ScanRig::count> previous{};
+    for (size_t i = 0; i < skeleton.size(); ++i) {
+        previous[i] = skeleton[i].localRotationDeg;
+        skeleton[i].localRotationDeg = glm::vec3(0.0f);
+    }
 
     if (animState == AvatarAnimState::IDLE) {
         skeleton[3].localRotationDeg.x = sin(animTime * 2.2f) * 2.5f;
@@ -94,7 +97,9 @@ void Avatar::update(float dt) {
     activeVisemeIndex = -1;
     currentVisemeWeight = 0.0f;
     if (isSpeaking) {
-        speechTimer += dt;
+        if (hasRealTTSAudio)
+            speechTimer = std::chrono::duration<float>(std::chrono::steady_clock::now() - audioStartWallClock).count();
+        else speechTimer += dt;
         bool activeFound = false;
         for (size_t idx = 0; idx < visemeTimeline.size(); ++idx) {
             const auto& cue = visemeTimeline[idx];
@@ -112,32 +117,20 @@ void Avatar::update(float dt) {
             }
         }
 
-        if (hasRealTTSAudio && activeVisemeIndex >= 0) {
-            float elapsedAudioSec = std::chrono::duration<float>(
-                std::chrono::steady_clock::now() - audioStartWallClock
-            ).count();
-            const auto& activeCue = visemeTimeline[activeVisemeIndex];
-            if (elapsedAudioSec < activeCue.startSec) {
-                observedDesyncMs = (activeCue.startSec - elapsedAudioSec) * 1000.0f;
-            } else if (elapsedAudioSec > activeCue.endSec) {
-                observedDesyncMs = (elapsedAudioSec - activeCue.endSec) * 1000.0f;
-            } else {
-                observedDesyncMs = std::abs(elapsedAudioSec - speechTimer) * 1000.0f;
-            }
-        } else {
-            observedDesyncMs = 0.0f;
-        }
-
         if (!activeFound && !visemeTimeline.empty() && speechTimer > visemeTimeline.back().endSec) {
             isSpeaking = false;
             hasRealTTSAudio = false;
             activeVisemeIndex = -1;
-            observedDesyncMs = 0.0f;
         }
-    } else {
-        observedDesyncMs = 0.0f;
     }
 
+    if (manualPose && manualJoint >= 0 && manualJoint < int(skeleton.size()))
+        skeleton[manualJoint].localRotationDeg = manualRotation;
+    const float blend = 1.0f - std::exp(-15.0f * dt);
+    for (size_t i = 0; i < skeleton.size(); ++i) {
+        if (i != 6 || (manualPose && manualJoint == 6))
+            skeleton[i].localRotationDeg = glm::mix(previous[i], skeleton[i].localRotationDeg, blend);
+    }
     glm::mat4 rootMat(1.0f);
     rootMat = glm::translate(rootMat, position);
     rootMat = glm::rotate(rootMat, glm::radians(yawDeg), glm::vec3(0, 1, 0));

@@ -24,6 +24,7 @@ struct AgentEntity {
     Avatar avatar;
     AgentFSMState fsmState = AgentFSMState::ESPERAR;
     std::vector<int> currentPath;
+    std::vector<std::string> routeHistory;
     int pathStep = 0;
     int goalNode = -1;
     bool evacuated = false;
@@ -57,12 +58,14 @@ public:
     SimulationMetrics metrics;
     bool running = true;
     float smokeDensity = 0.0f;
+    glm::vec3 fireFocus{5.0f, 6.6f, 2.2f};
     float quakeTimer = 0.0f;
     bool blackout = false;
     bool emergencyLights = false;
 
     void init(NavigationGraph& nav);
     void triggerScenario(EmergencyScenario sc, NavigationGraph& nav, Scene& scene);
+    bool triggerFireAt(int nodeId, NavigationGraph& nav, Scene& scene);
     void reset(NavigationGraph& nav, Scene& scene);
 
     void commandMoveAgent(int agentIdx, int goalNode, const NavigationGraph& nav, AgentFSMState newState);

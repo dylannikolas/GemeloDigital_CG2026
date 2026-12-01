@@ -184,17 +184,16 @@ VertexPipelineTrace PipelineInspector::evaluateVertex(
     t.pView  = V * t.pWorld;
     t.pClip  = P * t.pView;
 
-    if (std::abs(t.pClip.w) > 1e-6f) {
-        t.pNDC = glm::vec3(t.pClip) / t.pClip.w;
+    const float w = t.pClip.w;
+    t.hasPerspectiveDivision = std::abs(w) > 1e-6f;
+    t.isClipped = w <= 1e-6f || std::abs(t.pClip.x) > w ||
+                  std::abs(t.pClip.y) > w || std::abs(t.pClip.z) > w;
+    if (t.hasPerspectiveDivision) {
+        t.pNDC = glm::vec3(t.pClip) / w;
+        t.pWindow.x = (t.pNDC.x + 1.0f) * 0.5f * (float)vpWidth;
+        t.pWindow.y = (1.0f - t.pNDC.y) * 0.5f * (float)vpHeight;
+        t.pWindow.z = (t.pNDC.z + 1.0f) * 0.5f;
     }
-
-    t.isClipped = (std::abs(t.pClip.x) > std::abs(t.pClip.w)) ||
-                  (std::abs(t.pClip.y) > std::abs(t.pClip.w)) ||
-                  (std::abs(t.pClip.z) > std::abs(t.pClip.w));
-
-    t.pWindow.x = (t.pNDC.x + 1.0f) * 0.5f * (float)vpWidth;
-    t.pWindow.y = (1.0f - t.pNDC.y) * 0.5f * (float)vpHeight;
-    t.pWindow.z = (t.pNDC.z + 1.0f) * 0.5f;
 
     lastTrace = t;
     return t;
@@ -328,20 +327,34 @@ void PipelineInspector::renderGizmoAndRay(
         glm::vec3 c = obj.position;
         float len = 1.6f;
 
-        glm::vec3 xAxis[2] = { c, c + glm::vec3(len, 0, 0) };
-        lineShader.setVec3("lineColor", glm::vec3(1.0f, 0.1f, 0.1f));
-        glBufferData(GL_ARRAY_BUFFER, sizeof(xAxis), xAxis, GL_DYNAMIC_DRAW);
-        glDrawArrays(GL_LINES, 0, 2);
-
-        glm::vec3 yAxis[2] = { c, c + glm::vec3(0, len, 0) };
-        lineShader.setVec3("lineColor", glm::vec3(0.1f, 1.0f, 0.1f));
-        glBufferData(GL_ARRAY_BUFFER, sizeof(yAxis), yAxis, GL_DYNAMIC_DRAW);
-        glDrawArrays(GL_LINES, 0, 2);
-
-        glm::vec3 zAxis[2] = { c, c + glm::vec3(0, 0, len) };
-        lineShader.setVec3("lineColor", glm::vec3(0.1f, 0.4f, 1.0f));
-        glBufferData(GL_ARRAY_BUFFER, sizeof(zAxis), zAxis, GL_DYNAMIC_DRAW);
-        glDrawArrays(GL_LINES, 0, 2);
+        const glm::vec3 axis[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+        const glm::vec3 colors[3] = {{1,0.1f,0.1f}, {0.1f,1,0.1f}, {0.1f,0.4f,1}};
+        for (int i = 0; i < 3; ++i) {
+            std::vector<glm::vec3> points;
+            const auto a = axis[i], b = axis[(i + 1) % 3], d = axis[(i + 2) % 3];
+            if (gizmoMode == GizmoMode::ROTATE) {
+                for (int k = 0; k < 32; ++k) {
+                    float t = float(k) * 6.2831853f / 32, next = float(k + 1) * 6.2831853f / 32;
+                    points.push_back(c + (b * std::cos(t) + d * std::sin(t)) * len);
+                    points.push_back(c + (b * std::cos(next) + d * std::sin(next)) * len);
+                }
+            } else {
+                const glm::vec3 end = c + a * len;
+                points = {c, end};
+                if (gizmoMode == GizmoMode::SCALE) {
+                    const glm::vec3 q[4] = {end + (b+d)*0.15f, end + (b-d)*0.15f,
+                                            end - (b+d)*0.15f, end + (d-b)*0.15f};
+                    for (int k = 0; k < 4; ++k) {
+                        points.push_back(q[k]); points.push_back(q[(k+1)%4]);
+                    }
+                } else {
+                    points.insert(points.end(), {end, end-a*0.27f+b*0.14f, end, end-a*0.27f-b*0.14f});
+                }
+            }
+            lineShader.setVec3("lineColor", colors[i]);
+            glBufferData(GL_ARRAY_BUFFER, points.size() * sizeof(glm::vec3), points.data(), GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_LINES, 0, (GLsizei)points.size());
+        }
         break;
     }
 }

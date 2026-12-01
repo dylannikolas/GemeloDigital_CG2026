@@ -41,6 +41,9 @@ public:
     float animTime = 0.0f;
 
     std::vector<Joint> skeleton;
+    bool manualPose = false;
+    int manualJoint = 5;
+    glm::vec3 manualRotation{0.0f};
 
     bool lipSyncEnabled = true;
     int currentViseme = 0;
@@ -49,7 +52,6 @@ public:
     float speechTimer = 0.0f;
     bool isSpeaking = false;
     bool hasRealTTSAudio = false;
-    float observedDesyncMs = 0.0f;
     std::chrono::steady_clock::time_point audioStartWallClock{};
     std::vector<VisemeCue> visemeTimeline;
     std::string lastSpokenText;
