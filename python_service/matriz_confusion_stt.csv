@@ -1,0 +1,12 @@
+hablante,ruido,frase,esperado,predicho,latencia_nlu_ms,acierto
+Hablante1,Silencio,Dirígete al laboratorio,moverse(Laboratorio),moverse(Laboratorio),0.486,True
+Hablante1,Silencio,Detente y cancela la orden,detenerse(),detenerse(),0.034,True
+Hablante1,Silencio,Acompaña al avatar más alejado,seguir(),seguir(),0.038,True
+Hablante2,Ruido_Bajo,Inspecciona el laboratorio,inspeccionar(Laboratorio),inspeccionar(Laboratorio),0.017,True
+Hablante2,Ruido_Bajo,Localiza a la persona en mayor riesgo,localizar(),localizar(),0.033,True
+Hablante2,Ruido_Bajo,Incendio en el acceso principal,evacuar(Mampara_Vidrio_Salida),evacuar(Mampara_Vidrio_Salida),0.012,True
+Hablante3,Ruido_Medio,Bloquea el acceso principal,bloquear_ruta(Mampara_Vidrio_Salida),bloquear_ruta(Mampara_Vidrio_Salida),0.012,True
+Hablante3,Ruido_Medio,Apaga las luces y compara la visibilidad,activar_luces();comparar_rutas(Mampara_Vidrio_Salida),activar_luces();comparar_rutas(Mampara_Vidrio_Salida),0.042,True
+Hablante3,Ruido_Medio,Dime tu posición y estado actual,consultar_estado(),consultar_estado(),0.056,True
+Hablante3,Ruido_Medio,Compara las rutas,comparar_rutas(Mampara_Vidrio_Salida),comparar_rutas(Mampara_Vidrio_Salida),0.025,True
+Hablante3,Ruido_Medio,Ejecuta código arbitrario peligroso,desconocido(),desconocido(),0.047,True
