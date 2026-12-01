@@ -74,6 +74,14 @@ python python_service/server.py
 ```
 El servidor quedará escuchando en `http://127.0.0.1:8765`. Si el servicio no está iniciado, el motor gráfico continúa funcionando normalmente con los botones y comandos *offline* de ImGui.
 
+#### Privacidad de STT (`recognize_google`) y clasificador NLU determinista (sin LLM)
+- **Reconocimiento de voz (STT):** `python_service/server.py` utiliza `SpeechRecognition` con `recognize_google()` (servicio remoto **Google Web Speech API**) **únicamente** cuando el usuario otorga consentimiento explícito presionando el botón **«Hablar por Micrófono»** en ImGui. No existe grabación continua en segundo plano ni retención local de archivos de audio; solo se registran la transcripción textual y las latencias medidas con `time.perf_counter()` en `stt_tts_metrics.csv`. Si no hay micrófono o librería de audio disponible, el servicio responde en modo fallback explícito marcado con `"simulated": true` y el prefijo `[SIMULADO]`.
+- **Clasificador de intenciones (NLU sin LLM):** la comprensión de comandos es **100% determinista y local, basada en reglas con expresiones regulares de límites de palabra (`\b`)**, con soporte para comandos compuestos (múltiples acciones por frase) y extracción de ubicación (`Mampara_Vidrio_Salida` / acceso principal, `Laboratorio_A`, `Pasillo_Centro`, etc.). **No utiliza ningún modelo LLM externo ni requiere claves de API (`LLM_API_KEY`).**
+- **Verificación del clasificador NLU:**
+  ```powershell
+  python python_service/eval_stt_matrix.py
+  ```
+
 ### 4. Reproducir los experimentos y exportar los 4 CSV
 Para ejecutar secuencialmente los 4 escenarios en modo *headless* (`dt = 1/60 s`, tope 120 s) y regenerar los archivos en `metrics/`:
 ```powershell
@@ -113,6 +121,7 @@ Para ejecutar secuencialmente los 4 escenarios en modo *headless* (`dt = 1/60 s`
 ```text
 GemeloDigital_CG2026/
 ├── CMakeLists.txt                  # Configuración de compilación y FetchContent
+├── LICENSE                         # Licencia MIT del proyecto
 ├── .gitignore                      # Exclusiones de compilación, entornos virtuales y backups
 ├── README.md                       # Documentación principal del proyecto
 ├── assets/
@@ -146,7 +155,7 @@ GemeloDigital_CG2026/
 
 ## Licencias
 
-- **Código fuente y documentación del proyecto:** Uso académico — Curso de Computación Gráfica, Escuela Profesional de Informática, Universidad Nacional de Trujillo (UNT), 2026 (distribuible bajo licencia **MIT**).
+- **Código fuente y documentación del proyecto:** Distribuido bajo licencia **MIT** — ver archivo [LICENSE](LICENSE) (Curso de Computación Gráfica, Escuela Profesional de Informática, Universidad Nacional de Trujillo — UNT, 2026).
 - **Recursos multimedia propios (`assets/models/`, `assets/textures/`):** Modelos 3D escaneados y fotografías de referencia capturadas por los autores en la Escuela de Informática (UNT) con fines académicos.
 - **Librerías de terceros:**
   - **GLFW:** zlib/libpng License
