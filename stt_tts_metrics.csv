@@ -1,4 +1,1 @@
-timestamp,transcript,intent,parameter,latency_ms
-2026-11-30 13:01:45,Dirígete al laboratorio y verifica si la salida está bloqueada,bloquear_ruta,Pasillo_Sur,0.0
-2026-11-30 13:07:14,Dirígete al laboratorio y verifica si la salida está bloqueada,bloquear_ruta,Pasillo_Sur,0.0
-2026-11-30 13:07:26,Dirígete al laboratorio y verifica si la salida está bloqueada,bloquear_ruta,Pasillo_Sur,0.0
+timestamp,event,simulated,transcript,intents,parameters,stt_latency_ms,nlu_latency_ms,tts_latency_ms,total_latency_ms

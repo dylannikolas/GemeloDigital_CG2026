@@ -79,16 +79,51 @@ void VoiceBridge::triggerVoiceTurn(EmergencySimulation& sim, NavigationGraph& na
     try {
         auto j = json::parse(raw);
         std::string transcript = j.value("transcript", "");
-        std::string intent     = j.value("intent", "desconocido");
-        std::string param      = j.value("parameter", "");
+        bool simulated         = j.value("simulated", false);
+        if (simulated && transcript.rfind("[SIMULADO]", 0) != 0) {
+            transcript = "[SIMULADO] " + transcript;
+        }
 
-        executeValidatedCommand(transcript, intent, param, sim, nav, scene, true, targetCharacter);
+        std::vector<std::pair<std::string, std::string>> actions;
+        if (j.contains("actions") && j["actions"].is_array() && !j["actions"].empty()) {
+            for (const auto& item : j["actions"]) {
+                actions.emplace_back(
+                    item.value("intent", "desconocido"),
+                    item.value("parameter", "")
+                );
+            }
+        } else {
+            actions.emplace_back(
+                j.value("intent", "desconocido"),
+                j.value("parameter", "")
+            );
+        }
+
+        std::string combinedReply;
+        for (size_t k = 0; k < actions.size(); ++k) {
+            bool isLast = (k + 1 == actions.size());
+            executeValidatedCommand(
+                transcript,
+                actions[k].first,
+                actions[k].second,
+                sim, nav, scene,
+                isLast,
+                targetCharacter
+            );
+            if (!combinedReply.empty()) combinedReply += " | ";
+            combinedReply += lastStatus;
+        }
+        if (simulated && combinedReply.rfind("[SIMULADO]", 0) != 0) {
+            combinedReply = "[SIMULADO] " + combinedReply;
+        }
+        lastStatus = combinedReply;
+
         auto t1 = std::chrono::steady_clock::now();
         if (!history.empty()) {
             history.back().latencyMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
         }
     } catch (...) {
-        lastStatus = "Error interpretando JSON del servicio STT/IA.";
+        lastStatus = "Error interpretando JSON del servicio STT/NLU.";
     }
 }
 
@@ -238,11 +273,41 @@ void VoiceBridge::executeValidatedCommand(
         auto p = sim.agents[farIdx].avatar.position;
         reply = "Agente en mayor riesgo localizado: " + sim.agents[farIdx].avatar.name + " en posicion (" + std::to_string((int)p.x) + ", " + std::to_string((int)p.z) + ").";
     } else if (intent == "evacuar") {
-        sim.triggerScenario(EmergencyScenario::FIRE, nav, scene);
-        int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
-        reply = "Incendio simulado en Laboratorio A (3er piso). Evacuacion iniciada hacia la Mampara de Vidrio (Salida Unica). "
-              + sim.compareRoutesReport(nav, cur)
-              + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+        std::string pLow = param;
+        std::transform(pLow.begin(), pLow.end(), pLow.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        if (pLow.find("mampara") != std::string::npos ||
+            pLow.find("escalera") != std::string::npos ||
+            pLow.find("acceso") != std::string::npos) {
+            sim.reset(nav, scene);
+            sim.scenario = EmergencyScenario::FIRE;
+            sim.smokeDensity = 0.14f;
+            sim.blackout = true;
+            sim.emergencyLights = true;
+            nav.setNodeHazardPenaltyByLabel("Pasillo_LabC", 18.0f);
+            sim.applyDynamicBlock("Mampara_Vidrio_Salida", nav, scene, true);
+            int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
+            reply = "Incendio simulado en Acceso Principal (Mampara de Vidrio / Escalera 01). "
+                  + sim.compareRoutesReport(nav, cur)
+                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+        } else if (pLow.find("pasillo") != std::string::npos) {
+            sim.reset(nav, scene);
+            sim.scenario = EmergencyScenario::FIRE;
+            sim.smokeDensity = 0.14f;
+            sim.blackout = true;
+            sim.emergencyLights = true;
+            sim.applyDynamicBlock(param, nav, scene, true);
+            int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
+            reply = "Incendio simulado en " + param + ". Evacuacion iniciada hacia la Mampara de Vidrio (Salida Unica). "
+                  + sim.compareRoutesReport(nav, cur)
+                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+        } else {
+            sim.triggerScenario(EmergencyScenario::FIRE, nav, scene);
+            int cur = nav.findNearestNode(sim.agents[leadIdx].avatar.position);
+            reply = "Incendio simulado en Laboratorio A (3er piso). Evacuacion iniciada hacia la Mampara de Vidrio (Salida Unica). "
+                  + sim.compareRoutesReport(nav, cur)
+                  + ". Agentes atrapados: " + std::to_string(sim.metrics.trappedCount) + ".";
+        }
     } else if (intent == "bloquear_ruta") {
         std::string lbl = param.empty() ? "Pasillo_Centro" : param;
         sim.applyDynamicBlock(lbl, nav, scene, true);
