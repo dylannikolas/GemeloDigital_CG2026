@@ -1,0 +1,5 @@
+agent,fsm_state,evacuated,trapped,distance_m,evac_time_s,collisions,wait_time_s
+Avatar_Dylan,2,1,0,47.2004,34.3163,0,0
+Agente_LabA,2,1,0,46.3763,34.833,0,0.133333
+Agente_Aula1,2,1,0,61.7832,35.6163,0,0
+Agente_LabC,2,1,0,31.612,16.9332,0,0

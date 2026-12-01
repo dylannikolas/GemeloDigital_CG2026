@@ -1,0 +1,32 @@
+# Compilación CMake / C++ y artefactos binarios
+build/
+out/
+.vs/
+.vscode/
+*.o
+*.pdb
+*.exe
+*.ilk
+*.dll
+imgui.ini
+
+# Python (microservicio STT/TTS)
+__pycache__/
+.venv/
+venv/
+*.pyc
+*.pyo
+.env
+
+# Archivos temporales de Blender y del sistema operativo
+*.blend
+*.blend1
+.DS_Store
+Thumbs.db
+
+# Respaldos y capturas crudas innecesarias (~63.6 MB) que no carga el motor C++
+# (Los modelos activos assets/models/3DModel.obj, avatar2.obj, texturas y metrics/*.csv SI se rastrean)
+assets/models/*_backup.obj
+assets/models/*_pre_blender.obj
+assets/models/*.glb
+assets/avatar_capture/
