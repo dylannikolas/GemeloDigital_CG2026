@@ -1,6 +1,8 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <cstdint>
 #include <string>
+#include <vector>
 #include "../scene/Scene.h"
 
 struct VertexPipelineTrace {
@@ -26,6 +28,24 @@ struct RayHitResult {
     glm::vec3 hitPoint{0.0f};
     glm::vec3 rayOrigin{0.0f};
     glm::vec3 rayDir{0.0f};
+    int bvhNodesVisited = 0;
+    int objectsTested = 0;
+    int trianglesTested = 0;
+    int totalSceneTriangles = 0;
+};
+
+struct PickingBVHNode {
+    AABB bounds{};
+    int left = -1;
+    int right = -1;
+    int firstPrim = 0;
+    int primCount = 0;
+};
+
+struct PickingBVHPrimitive {
+    int sceneObjectIndex = -1;
+    AABB bounds{};
+    glm::vec3 centroid{0.0f};
 };
 
 enum class GizmoMode { TRANSLATE = 0, ROTATE = 1, SCALE = 2 };
@@ -35,6 +55,8 @@ public:
     VertexPipelineTrace lastTrace;
     RayHitResult lastRay;
     GizmoMode gizmoMode = GizmoMode::TRANSLATE;
+
+    void rebuildPickingBVH(const Scene& scene);
 
     VertexPipelineTrace evaluateVertex(
         const glm::vec3& localVertex,
@@ -58,4 +80,11 @@ public:
         const Scene& scene,
         int selectedObjId
     ) const;
+
+private:
+    std::vector<PickingBVHNode> bvhNodes;
+    std::vector<PickingBVHPrimitive> bvhPrimitives;
+    uint64_t cachedSceneSignature = 0;
+
+    int buildBVHRecursive(int start, int count);
 };

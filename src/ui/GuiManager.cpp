@@ -124,6 +124,9 @@ void GuiManager::renderPanels(
             inspector.lastRay.objectName.c_str(), inspector.lastRay.objectId, inspector.lastRay.triangleIndex);
         ImGui::Text("Interseccion Mundo: (%.2f, %.2f, %.2f)",
             inspector.lastRay.hitPoint.x, inspector.lastRay.hitPoint.y, inspector.lastRay.hitPoint.z);
+        ImGui::TextDisabled("BVH Picking: %d nodos | %d objetos | %d/%d triangulos probados",
+            inspector.lastRay.bvhNodesVisited, inspector.lastRay.objectsTested,
+            inspector.lastRay.trianglesTested, inspector.lastRay.totalSceneTriangles);
     }
 
     SceneObject* selObj = nullptr;
